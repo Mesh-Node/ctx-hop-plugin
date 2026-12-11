@@ -1,0 +1,44 @@
+manifest_version: 2
+name: ctx-hop
+version: 0.2.0
+description: Deterministic stepped sliding attention window for Hermes v1.0.0 (ContextEngine + Desktop UI)
+author: Mark Snow Jr (GarageAGI)
+license: MIT
+homepage: https://github.com/Mesh-Node/ctx-hop-plugin
+kind: standalone
+requires_hermes: ">=1.0.0"
+provides_tools:
+  - hop_fetch
+provides_hooks: []
+config_keys:
+  - ctx_hop.mode
+  - ctx_hop.ratio_num
+  - ctx_hop.ratio_den
+  - ctx_hop.overlap_max_tokens
+  - ctx_hop.overlap_max_fraction
+  - ctx_hop.tool_stub_threshold_tokens
+config_schema:
+  ctx_hop.mode:
+    type: string
+    default: dry_run
+    description: "Attention-slide mode: 'dry_run' (log shadow frames only) or 'active' (rewrite requests past 80%)."
+  ctx_hop.ratio_num:
+    type: integer
+    default: 4
+    description: "Numerator of the deterministic hop threshold ratio (default 4/5 = 80%)."
+  ctx_hop.ratio_den:
+    type: integer
+    default: 5
+    description: "Denominator of the deterministic hop threshold ratio (default 4/5 = 80%)."
+  ctx_hop.overlap_max_tokens:
+    type: integer
+    default: 20000
+    description: "Hard token ceiling for the overlap tail carried across a slide."
+  ctx_hop.overlap_max_fraction:
+    type: number
+    default: 0.25
+    description: "Maximum fraction of context_length budgeted for the overlap tail."
+  ctx_hop.tool_stub_threshold_tokens:
+    type: integer
+    default: 500
+    description: "Estimated token threshold above which a tool result in the carried tail (rows older than the last cut) is replaced with a stub that names its message_uid."

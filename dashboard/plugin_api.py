@@ -1,0 +1,172 @@
+"""Dashboard / Desktop backend API routes for ctx-hop (/api/plugins/ctx-hop/)."""
+
+import importlib.util
+import re
+import sys
+from pathlib import Path
+from typing import Any, Optional
+
+from fastapi import APIRouter, HTTPException, Query
+from pydantic import BaseModel
+
+_PLUGIN_ROOT = Path(__file__).resolve().parent.parent
+_PKG_ALIAS = "_ctx_hop_plugin_pkg"
+
+
+def _ensure_plugin_pkg() -> str:
+    """Import the parent plugin package safely even when plugin_api.py is loaded standalone."""
+    if _PKG_ALIAS not in sys.modules:
+        spec = importlib.util.spec_from_file_location(
+            _PKG_ALIAS,
+            _PLUGIN_ROOT / "__init__.py",
+            submodule_search_locations=[str(_PLUGIN_ROOT)],
+        )
+        if spec is None or spec.loader is None:
+            raise RuntimeError(f"Unable to locate ctx-hop package at {_PLUGIN_ROOT}")
+        pkg = importlib.util.module_from_spec(spec)
+        sys.modules[_PKG_ALIAS] = pkg
+    return _PKG_ALIAS
+
+
+_pkg = _ensure_plugin_pkg()
+_config_mod = importlib.import_module(f"{_pkg}.config")
+_metrics_mod = importlib.import_module(f"{_pkg}.metrics")
+_state_mod = importlib.import_module(f"{_pkg}.state")
+
+load_hop_config = _config_mod.load_hop_config
+normalize_mode = _config_mod.normalize_mode
+profile_name_from_home = _config_mod.profile_name_from_home
+resolve_hermes_home = _config_mod.resolve_hermes_home
+VALID_MODES = _config_mod.VALID_MODES
+threshold_tokens_for = _metrics_mod.threshold_tokens_for
+FrameLogger = _state_mod.FrameLogger
+HopStateStore = _state_mod.HopStateStore
+
+router = APIRouter()
+
+_PROFILE_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+
+
+def _resolve_profile_home(profile: Optional[str]) -> Path:
+    base_home = resolve_hermes_home()
+    if profile is None or profile.strip() == "" or profile.strip() == "default":
+        return base_home
+    cleaned = profile.strip()
+    if not _PROFILE_RE.match(cleaned) or cleaned in {".", ".."}:
+        raise HTTPException(status_code=400, detail="Invalid profile name")
+    # If base_home already points at .../profiles/<name>, step up to its root.
+    root = base_home.parent.parent if base_home.parent.name == "profiles" else base_home
+    target = (root / "profiles" / cleaned).resolve()
+    profiles_dir = (root / "profiles").resolve()
+    if target.parent != profiles_dir:
+        raise HTTPException(status_code=400, detail="Invalid profile path")
+    return target
+
+
+def _serialize_session(state: Any, cfg: Any) -> dict[str, Any]:
+    mode = state.mode_override or cfg.mode
+    window = state.context_length
+    thresh = threshold_tokens_for(window, cfg.ratio_num, cfg.ratio_den)
+    return {
+        **state.to_dict(),
+        "effective_mode": mode,
+        "threshold_tokens": thresh,
+        "ratio": round(state.peak_prompt_tokens / window, 4) if window > 0 else 0.0,
+    }
+
+
+class ModeBody(BaseModel):
+    profile: Optional[str] = None
+    session_id: str
+    mode: str
+
+
+class SessionActionBody(BaseModel):
+    profile: Optional[str] = None
+    session_id: str
+
+
+@router.get("/status")
+async def get_status(
+    profile: Optional[str] = Query(None),
+    session_id: Optional[str] = Query(None),
+) -> dict[str, Any]:
+    home = _resolve_profile_home(profile)
+    cfg = load_hop_config(home)
+    store = HopStateStore(home)
+    session_data = None
+    if session_id:
+        row = store.get(session_id.strip())
+        if row is not None:
+            session_data = _serialize_session(row, cfg)
+    sessions = [_serialize_session(s, cfg) for s in store.list_sessions(limit=25)]
+    return {
+        "profile": profile_name_from_home(home),
+        "config": {
+            "mode": cfg.mode,
+            "ratio_num": cfg.ratio_num,
+            "ratio_den": cfg.ratio_den,
+            "overlap_max_tokens": cfg.overlap_max_tokens,
+            "overlap_max_fraction": cfg.overlap_max_fraction,
+            "tool_stub_threshold_tokens": cfg.tool_stub_threshold_tokens,
+        },
+        "session": session_data,
+        "sessions": sessions,
+    }
+
+
+@router.get("/frames")
+async def get_frames(
+    profile: Optional[str] = Query(None),
+    session_id: Optional[str] = Query(None),
+    limit: int = Query(50, ge=1, le=200),
+) -> dict[str, Any]:
+    home = _resolve_profile_home(profile)
+    cfg = load_hop_config(home)
+    flog = FrameLogger(home, max_bytes=cfg.log_max_bytes)
+    sid = session_id.strip() if session_id else None
+    return {
+        "profile": profile_name_from_home(home),
+        "frames": flog.read_recent(limit=limit, session_id=sid),
+    }
+
+
+@router.post("/mode")
+async def set_mode(body: ModeBody) -> dict[str, Any]:
+    sid = body.session_id.strip()
+    if not sid:
+        raise HTTPException(status_code=400, detail="session_id is required")
+    raw_norm = body.mode.strip().lower().replace("-", "_")
+    if raw_norm not in VALID_MODES:
+        raise HTTPException(status_code=400, detail="mode must be 'dry_run' or 'active'")
+    home = _resolve_profile_home(body.profile)
+    cfg = load_hop_config(home)
+    store = HopStateStore(home)
+    updated = store.set_mode_override(sid, normalize_mode(raw_norm))
+    return {"ok": True, "session": _serialize_session(updated, cfg)}
+
+
+@router.post("/slide")
+async def trigger_slide(body: SessionActionBody) -> dict[str, Any]:
+    sid = body.session_id.strip()
+    if not sid:
+        raise HTTPException(status_code=400, detail="session_id is required")
+    home = _resolve_profile_home(body.profile)
+    cfg = load_hop_config(home)
+    store = HopStateStore(home)
+    current = store.get_or_create(sid)
+    mode = current.mode_override or cfg.mode
+    updated = store.request_slide(sid, shadow=(mode == "dry_run"))
+    return {"ok": True, "session": _serialize_session(updated, cfg)}
+
+
+@router.post("/reset")
+async def reset_session(body: SessionActionBody) -> dict[str, Any]:
+    sid = body.session_id.strip()
+    if not sid:
+        raise HTTPException(status_code=400, detail="session_id is required")
+    home = _resolve_profile_home(body.profile)
+    cfg = load_hop_config(home)
+    store = HopStateStore(home)
+    updated = store.reset_session(sid)
+    return {"ok": True, "session": _serialize_session(updated, cfg)}

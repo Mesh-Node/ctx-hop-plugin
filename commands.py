@@ -1,0 +1,117 @@
+"""Slash command handler (``/hop``) for inspecting and controlling ctx-hop."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any, Optional
+
+from .config import load_hop_config, profile_name_from_home, resolve_hermes_home
+from .metrics import threshold_tokens_for
+from .state import HopStateStore
+
+
+def _profile_homes(home: Path) -> list[Path]:
+    """Every Hermes home that shares a root with ``home``: the root itself and each ``profiles/<name>``."""
+    root = home.parent.parent if home.parent.name == "profiles" else home
+    homes = [root]
+    profiles = root / "profiles"
+    if profiles.is_dir():
+        homes.extend(sorted(p for p in profiles.iterdir() if p.is_dir()))
+    return homes
+
+
+def _resolve_store_for_command(
+    hermes_home: Optional[Path | str] = None, session_id: str = ""
+) -> tuple[HopStateStore, Path]:
+    """The store that holds this session's frame.
+
+    A slash command can reach a handler without the chat's profile bound (one gateway serves every
+    profile). The engine records each session in its own profile's store on the first provider call,
+    so when the resolved home does not know the session, the home that does is used instead.
+    """
+    home = resolve_hermes_home(hermes_home)
+    if session_id and not hermes_home:
+        try:
+            if HopStateStore(home).get(session_id) is None:
+                for other in _profile_homes(home):
+                    if other == home or not (other / "ctx-hop" / "state.sqlite3").is_file():
+                        continue
+                    if HopStateStore(other).get(session_id) is not None:
+                        home = other
+                        break
+        except Exception:
+            pass
+    return HopStateStore(home), home
+
+
+def handle_hop_command(
+    raw_args: str = "",
+    *,
+    session_id: Optional[str] = None,
+    session_key: Optional[str] = None,
+    platform: Optional[str] = None,
+    hermes_home: Optional[Path | str] = None,
+    **kwargs: Any,
+) -> str:
+    """Handle ``/hop [status|dry-run|active|slide|reset]`` across Desktop, Gateway, and CLI."""
+    del session_key, platform, kwargs
+    sid = (session_id or "").strip()
+    store, home = _resolve_store_for_command(hermes_home, sid)
+    cfg = load_hop_config(home)
+    tokens = [part.strip().lower() for part in (raw_args or "").split() if part.strip()]
+    sub = tokens[0] if tokens else "status"
+
+    if not sid:
+        sessions = store.list_sessions(limit=5)
+        if not sessions:
+            return f"ctx-hop ({profile_name_from_home(home)}): default mode={cfg.mode}; no sessions recorded yet."
+        lines = [f"ctx-hop ({profile_name_from_home(home)}, default={cfg.mode}):"]
+        for s in sessions:
+            mode = s.mode_override or cfg.mode
+            lines.append(
+                f"  - {s.session_id}: mode={mode}, peak={s.peak_prompt_tokens}/{s.context_length}, "
+                f"slides={s.slide_count} (shadow={s.shadow_slide_count})"
+            )
+        return "\n".join(lines)
+
+    if sub in {"status", "info"}:
+        state = store.get_or_create(sid, profile=profile_name_from_home(home))
+        mode = state.mode_override or cfg.mode
+        thresh = threshold_tokens_for(state.context_length, cfg.ratio_num, cfg.ratio_den)
+        shadow = mode == "dry_run"
+        cursor = state.shadow_cursor_uid if shadow else state.cursor_uid
+        slides = state.shadow_slide_count if shadow else state.slide_count
+        pending = state.shadow_pending_slide if shadow else state.pending_slide
+        parts = [
+            f"ctx-hop [{state.profile}] session={sid}",
+            f"mode={mode} (config default={cfg.mode})",
+            f"peak={state.peak_prompt_tokens:,} / {state.context_length:,} (80% cut={thresh:,})",
+            f"slides={slides}, cursor={cursor or 'none'}" + (", slide armed for the next call" if pending else ""),
+        ]
+        if state.last_truncation_reason:
+            parts.append(f"WARNING truncation={state.last_truncation_reason}")
+        if state.error_count:
+            parts.append(f"errors={state.error_count} ({state.last_error})")
+        return " | ".join(parts)
+
+    if sub in {"dry-run", "dry_run", "dry"}:
+        state = store.set_mode_override(sid, "dry_run")
+        return f"ctx-hop: session {state.session_id} switched to dry_run (logs shadow frames, leaves requests unchanged)."
+
+    if sub in {"active", "on"}:
+        state = store.set_mode_override(sid, "active")
+        return f"ctx-hop: session {state.session_id} switched to active (sliding attention window armed at >80%)."
+
+    if sub in {"slide", "now"}:
+        state = store.get_or_create(sid, profile=profile_name_from_home(home))
+        mode = state.mode_override or cfg.mode
+        is_shadow = mode == "dry_run"
+        store.request_slide(sid, shadow=is_shadow)
+        label = "shadow slide" if is_shadow else "slide"
+        return f"ctx-hop: armed one {label} on the next provider call for session {sid}."
+
+    if sub == "reset":
+        store.reset_session(sid)
+        return f"ctx-hop: cleared cursor and peak counters for session {sid}."
+
+    return "Usage: /hop [status|dry-run|active|slide|reset]"

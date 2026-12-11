@@ -1,0 +1,115 @@
+# ctx-hop-plugin
+
+A sliding attention window for Hermes v1.0.0, packaged as one plugin: a `ContextEngine`, the `/hop` slash command, a dashboard API (`dashboard/plugin_api.py`) and a Desktop pane (`desktop/plugin.js`). It uses documented plugin hooks only, so `hermes update` leaves it in place.
+
+The transcript on disk is the memory. The request Hermes sends is the attention frame. This plugin never rewrites the transcript; it chooses which stored rows each request carries.
+
+## How it works
+
+| Term | Meaning |
+|---|---|
+| Cursor | The first stored row the frame keeps. Rows before it stay on disk. |
+| Boundary | The last row that existed when the frame was cut. |
+| Carried tail | Rows from the cursor to the boundary. A tool result over 500 estimated tokens is sent as a stub that names its `message_uid`. |
+| Live work | Rows after the boundary. Always sent verbatim. |
+| Header | One user-role message with Task, Continue and the `@session:<profile>/<id>` pointer. Rendered at the cut, stored, and replayed byte for byte. |
+
+1. **Trigger.** After every provider response, `update_from_response()` compares the peak billed `prompt_tokens` with the window: `peak * 5 > context_length * 4`. Exactly 80% stays under. A reading the request cannot explain is held for one call; a reading that suggests the provider cut the prompt is logged.
+2. **Cut.** The next `select_context()` call picks a new cursor and boundary. It walks back from the newest row, pricing large tool results as stubs, until `min(overlap_max_tokens, overlap_max_fraction * context_length)` is spent (16,384 tokens on a 65,536 window). A request that ends on tool results is mid-turn: that newest tool group is live work and stays verbatim.
+3. **Replay.** Every later request is system prompt, header, carried tail, live work. Between two cuts the request only grows at its end, so the provider's prompt cache keeps its prefix.
+4. **Reach back.** `hop_fetch(session_id, message_uid)` reads the exact stored row. The header and every stub name it.
+5. **Faults.** If the frame cannot be built, the engine sends a bounded tail (system prompt plus the newest whole groups inside the overlap budget). A fault never sends the full transcript once a session has been cut.
+6. **Dry run.** `mode: dry_run` computes and logs the same frame in a separate shadow state and returns the request unchanged.
+
+State lives in `<hermes_home>/ctx-hop/state.sqlite3`. One line per provider call goes to `<hermes_home>/ctx-hop/frames.jsonl`.
+
+## Requirements in `config.yaml`
+
+`install.sh --apply-config` sets all of these and backs the file up first. It rewrites the file through a YAML dump, so comments and key order in that file are not preserved; the backup keeps the original.
+
+```yaml
+context:
+  engine: ctx-hop          # loads the engine
+compression:
+  enabled: false           # nothing is summarized; the frame is the only shrink
+plugins:
+  enabled: [ctx-hop]       # registers /hop and the dashboard routes
+ctx_hop:
+  mode: dry_run            # or: active
+```
+
+`hop_fetch` is offered to the model only on platforms whose toolset list includes `context_engine` (`platform_toolsets` in `config.yaml`).
+
+## Quick start (dry run on `hop64`)
+
+```bash
+./install.sh --profile hop64 --apply-config --mode dry_run   # symlink + config, with a timestamped backup
+./install.sh --profile hop64 --status
+tail -f ~/.hermes/profiles/hop64/ctx-hop/frames.jsonl
+```
+
+The gateway reads plugins and config at start, so a running gateway needs a restart to pick the plugin up.
+
+In chat, `/hop`:
+- `/hop status` shows mode, peak tokens against the 80% line, cursor and any truncation warning
+- `/hop active` and `/hop dry-run` switch the current session
+- `/hop slide` arms a cut for the next provider call
+- `/hop reset` clears the session's frame and counters
+
+A manual `/compress` (and the desktop's `/new` inside a Bot Chat, which Hermes turns into a compress) arms a cut and leaves the transcript as it is.
+
+## Reading `frames.jsonl`
+
+| Event | When | Fields worth reading |
+|---|---|---|
+| `usage` | after each response | `prompt_tokens`, `frame_prompt_tokens` (dry run: what the shadow frame would have been billed), `ratio`, `decision`, `trusted`, `truncation_reason`, `pending_slide` |
+| `frame` | each request once a session has a frame | `did_slide`, `slide_reason` (`pending` or `cursor_lost`), `dropped_msg_count`, `stubbed_tool_count`, `est_full_tokens`, `est_frame_tokens`, `align` |
+| `frame_detached` | a fork's request (background review) | `emergency` when the parent frame could not be applied |
+| `select_error` | the frame could not be built | `error`, `emergency_tail` |
+| `compress_requested` | Hermes called `compress()` | `shadow` |
+
+In `align`, `mapped` should equal `request_rows` minus any prefill rows, and `unmapped` should equal the number of prefill rows.
+
+## Installing on another node
+
+Install one reviewed commit, then turn the engine on in dry run. `<sha>` is the full 40-character commit SHA you were given; a branch, tag or short SHA is refused.
+
+```bash
+hermes plugins install https://github.com/Mesh-Node/ctx-hop-plugin --ref <sha> --enable
+hermes config set context.engine ctx-hop
+hermes config set compression.enabled false
+hermes config set ctx_hop.mode dry_run
+```
+
+Restart the gateway afterwards so it loads the plugin. Leave `ctx_hop.mode` at `dry_run` until the shadow cuts in `ctx-hop/frames.jsonl` look right.
+
+What this plugin does on a machine: no network calls, no shell commands, no child processes, no credentials, no telemetry, no self-update. It reads the session transcript through the Hermes store and writes only `<hermes_home>/ctx-hop/state.sqlite3` and `<hermes_home>/ctx-hop/frames.jsonl`. `frames.jsonl` holds the frame header text, which quotes the start of the user's request. In `active` mode it changes which stored rows each outgoing request carries.
+
+## Installing on Omarchy (Arch Linux)
+
+```bash
+git clone <repo-url> ~/Projects/ctx-hop-plugin
+cd ~/Projects/ctx-hop-plugin
+./install.sh --apply-config --mode dry_run
+```
+
+## Running tests
+
+```bash
+./run_tests.sh                    # 46 tests, including two that drive a real AIAgent turn loop
+./run_tests.sh -k "d1_ or d4_"    # pytest arguments pass through
+./run_tests.sh --e2e active 600   # the end-to-end script alone, with its request-by-request report
+./run_tests.sh --e2e dry_run
+```
+
+`run_tests.sh` unsets `HERMES_HOME`; every test builds a scratch home. `tests/e2e_wire.py` starts a local scripted model endpoint on a free port, runs real turns with the real store and the real `read_file` and `hop_fetch` tools, and checks what Hermes put on the wire.
+
+`docs/FIX-REPORT.md` records the defects found in version 0.1.0, the fixes in 0.2.0 and how to verify each.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
+
+## About
+
+Made by Mark Snow Jr at GarageAGI. ctx-hop is an independent community plugin and is not affiliated with or endorsed by Nous Research.
