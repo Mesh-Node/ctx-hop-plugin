@@ -162,6 +162,9 @@ class CtxHopEngine(ContextEngine):
         self.context_length: int = 0
         self.threshold_percent: float = self._cfg.threshold_fraction
         self.threshold_tokens: int = 0
+        # A slide is not a compression: the transcript is never rewritten. Hermes shows
+        # compression_count as "Compressions: N" in Desktop and /usage, so it stays 0.
+        # The slide count lives in state.sqlite3, frames.jsonl and /hop status.
         self.compression_count: int = 0
 
     @property
@@ -212,7 +215,6 @@ class CtxHopEngine(ContextEngine):
         self._cached_state = copy.copy(state)
         self._mode_hint = self._effective_mode(state)
         self.last_prompt_tokens = max(0, state.last_prompt_tokens)
-        self.compression_count = state.slide_count
         if self.context_length == 0 and state.context_length > 0:
             self.context_length = state.context_length
             self.threshold_tokens = threshold_tokens_for(
@@ -538,8 +540,6 @@ class CtxHopEngine(ContextEngine):
             side.set("slide_peak_tokens", peak_at_cut)
             state.task_anchor = task
             state.peak_prompt_tokens = 0
-            if not shadow:
-                self.compression_count = slide_count
         else:
             assert cursor_idx is not None
             boundary_idx = locate_boundary(rows, cursor_idx, side.get("boundary_uid"), side.get("boundary_row_id"))

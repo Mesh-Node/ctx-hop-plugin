@@ -85,6 +85,20 @@ def test_d1_frame_survives_a_new_engine_instance(kit):
     assert kit.state().slide_count == 1, "a restart must not cut a second time"
 
 
+def test_slide_is_not_reported_as_a_compression(kit):
+    """Desktop and /usage show compression_count as "Compressions: N"; a slide rewrites nothing."""
+    engine = kit.engine()
+    stored = kit.history(200)
+    kit.slide(engine, stored)
+    assert kit.state().slide_count == 1
+    assert engine.compression_count == 0 and engine.get_status()["compression_count"] == 0
+
+    restarted = kit.engine(mode=None)
+    kit.send(restarted, stored)
+    assert kit.state().slide_count == 1
+    assert restarted.compression_count == 0 and restarted.get_status()["compression_count"] == 0
+
+
 def test_d1_gateway_tail_only_history_keeps_the_frame(kit):
     """Past ``hygiene_hard_message_limit`` the gateway loads only the newest rows; the cursor row is gone."""
     engine = kit.engine()

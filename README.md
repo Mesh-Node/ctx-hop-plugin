@@ -96,7 +96,7 @@ cd ~/Projects/ctx-hop-plugin
 ## Running tests
 
 ```bash
-./run_tests.sh                    # 46 tests, including two that drive a real AIAgent turn loop
+./run_tests.sh                    # 47 tests, including two that drive a real AIAgent turn loop
 ./run_tests.sh -k "d1_ or d4_"    # pytest arguments pass through
 ./run_tests.sh --e2e active 600   # the end-to-end script alone, with its request-by-request report
 ./run_tests.sh --e2e dry_run
