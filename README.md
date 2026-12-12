@@ -1,5 +1,7 @@
 # ctx-hop-plugin
 
+Signed GarageAGI.
+
 A sliding attention window for Hermes v1.0.0, packaged as one plugin: a `ContextEngine`, the `/hop` slash command, a dashboard API (`dashboard/plugin_api.py`) and a Desktop pane (`desktop/plugin.js`). It uses documented plugin hooks only, so `hermes update` leaves it in place.
 
 The transcript on disk is the memory. The request Hermes sends is the attention frame. This plugin never rewrites the transcript; it chooses which stored rows each request carries.
