@@ -16,7 +16,7 @@ PLUGIN_NAME = "local-attention-layer"
 CONFIG_SECTION = "local_attention_layer"
 DATA_DIR_NAME = "local-attention-layer"
 # This plugin was named ctx-hop through 0.2.0. An install that began under that name keeps working:
-# its settings section is read while the new one is absent or empty, and its data folder stays in use.
+# its settings section is still read (see settings_sources), and its data folder stays in use.
 LEGACY_CONFIG_SECTION = "ctx_hop"
 LEGACY_DATA_DIR_NAME = "ctx-hop"
 
@@ -133,26 +133,42 @@ def normalize_mode(raw: Any, default: str = "dry_run") -> str:
     return default
 
 
-def settings_section(raw_config: Optional[Mapping[str, Any]]) -> Optional[Mapping[str, Any]]:
-    """``local_attention_layer:`` when it holds settings, else the ``ctx_hop:`` section of an older install.
+def settings_sources(raw_config: Optional[Mapping[str, Any]]) -> list[tuple[str, Mapping[str, Any]]]:
+    """Each place a setting can be written, strongest first, as ``(dotted path, mapping)``.
 
-    An empty new section carries no settings, so it does not hide a populated old one: an upgraded install
-    that set ``ctx_hop.mode: active`` stays active.
+    1. ``plugins.entries.local-attention-layer.settings``: where Hermes keeps plugin settings. The Desktop
+       plugin settings and ``hermes plugins config local-attention-layer`` write here.
+    2. ``local_attention_layer``: a section of its own in config.yaml.
+    3. ``ctx_hop``: that section's name through 0.2.0.
     """
     if not isinstance(raw_config, Mapping):
-        return None
-    for key in (CONFIG_SECTION, LEGACY_CONFIG_SECTION):
-        section = raw_config.get(key)
-        if isinstance(section, Mapping) and section:
-            return section
-    return None
+        return []
+    managed: Any = raw_config
+    for part in ("plugins", "entries", PLUGIN_NAME, "settings"):
+        managed = managed.get(part) if isinstance(managed, Mapping) else None
+    found = [
+        (f"plugins.entries.{PLUGIN_NAME}.settings", managed),
+        (CONFIG_SECTION, raw_config.get(CONFIG_SECTION)),
+        (LEGACY_CONFIG_SECTION, raw_config.get(LEGACY_CONFIG_SECTION)),
+    ]
+    return [(path, mapping) for path, mapping in found if isinstance(mapping, Mapping)]
+
+
+def effective_settings(raw_config: Optional[Mapping[str, Any]]) -> dict[str, Any]:
+    """Every setting, each read from the first source that sets it. A key set to null counts as unset.
+
+    Read key by key, so a setting changed in one place never drops the others: a profile whose
+    ``ctx_hop.mode`` is ``active`` stays active when its overlap budget is changed in the settings editor.
+    """
+    merged: dict[str, Any] = {}
+    for _path, mapping in reversed(settings_sources(raw_config)):
+        merged.update({key: value for key, value in mapping.items() if value is not None})
+    return merged
 
 
 def parse_hop_config(raw_config: Optional[Mapping[str, Any]]) -> HopConfig:
     """Build a HopConfig from an already-loaded config mapping."""
-    section = settings_section(raw_config)
-    if section is None:
-        return HopConfig()
+    section = effective_settings(raw_config)
     mode = normalize_mode(section.get("mode"), default="dry_run")
     ratio_num = _as_positive_int(section.get("ratio_num"), 4, minimum=1)
     ratio_den = _as_positive_int(section.get("ratio_den"), 5, minimum=1)

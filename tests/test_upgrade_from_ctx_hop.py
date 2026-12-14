@@ -40,20 +40,21 @@ def test_a_new_install_uses_the_new_names_only(kit):
     assert not (kit.home / OLD_NAME).exists(), "a new install never creates the old folder"
 
 
-def test_ctx_hop_settings_are_read_until_the_new_section_holds_settings():
+def test_ctx_hop_settings_are_still_read_key_by_key():
     old = {"ctx_hop": {"mode": "active", "overlap_max_tokens": 12_000}}
     assert parse_hop_config(old).mode == "active"
     assert parse_hop_config(old).overlap_max_tokens == 12_000
 
-    # An empty new section carries no settings, so it must not hide the old one.
+    # An empty or null new section sets nothing, so it hides nothing.
     assert parse_hop_config({**old, "local_attention_layer": {}}).mode == "active"
     assert parse_hop_config({**old, "local_attention_layer": None}).mode == "active"
 
-    # Once the new section holds settings it is the whole configuration: nothing is merged in from the old one.
+    # The new section wins for the keys it sets; the old one still supplies the rest.
     both = parse_hop_config({**old, "local_attention_layer": {"mode": "dry_run"}})
-    assert both.mode == "dry_run" and both.overlap_max_tokens == HopConfig().overlap_max_tokens
+    assert both.mode == "dry_run" and both.overlap_max_tokens == 12_000
 
     assert parse_hop_config({}) == HopConfig()
+    assert parse_hop_config(None) == HopConfig()
     assert parse_hop_config({"local_attention_layer": {"mode": "active"}}).mode == "active"
 
 
@@ -149,7 +150,7 @@ def test_install_sh_carries_an_old_symlink_install_over(tmp_path):
 
     status = _install(home, "--status")
     assert f"Data folder : {home / OLD_NAME}" in status.stdout, "the existing data folder stays in use"
-    assert "local_attention_layer.mode='active'" in status.stdout
+    assert "mode='active' (from local_attention_layer)" in status.stdout
     assert (home / OLD_NAME / "state.sqlite3").is_file()
 
 

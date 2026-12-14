@@ -27,7 +27,8 @@ Options:
                         context.engine: local-attention-layer
                         compression.enabled: false
                         local_attention_layer.mode: <dry_run|active>
-                      and ensure local-attention-layer is in plugins.enabled.
+                      and ensure local-attention-layer is in plugins.enabled. A mode already set
+                      through Hermes's settings editor is updated too, since that one is read first.
                       An existing ctx_hop: section (the plugin's name through 0.2.0) is carried
                       over to local_attention_layer: with its values unchanged.
   --mode <mode>       Mode for --apply-config: dry_run (default) or active.
@@ -183,14 +184,15 @@ except Exception as exc:
     sys.exit(0)
 ctx_eng = (data.get("context") or {}).get("engine")
 comp_en = (data.get("compression") or {}).get("enabled")
-# The section the engine reads: local_attention_layer when it holds settings, else an older ctx_hop.
-section_name, section = "local_attention_layer", data.get("local_attention_layer")
-if not (isinstance(section, dict) and section):
-    legacy = data.get("ctx_hop")
-    if isinstance(legacy, dict) and legacy:
-        section_name, section = "ctx_hop", legacy
-hop_mode = section.get("mode") if isinstance(section, dict) else None
-print(f"Config      : context.engine={ctx_eng!r}, compression.enabled={comp_en!r}, {section_name}.mode={hop_mode!r}")
+# Same order as settings_sources() in config.py: the first place that sets mode supplies it.
+def _map(value):
+    return value if isinstance(value, dict) else {}
+managed = _map(_map(_map(_map(data.get("plugins")).get("entries")).get("local-attention-layer")).get("settings"))
+sources = [("plugins.entries.local-attention-layer.settings", managed),
+           ("local_attention_layer", _map(data.get("local_attention_layer"))),
+           ("ctx_hop", _map(data.get("ctx_hop")))]
+where, hop_mode = next(((name, src["mode"]) for name, src in sources if src.get("mode") is not None), ("default", "dry_run"))
+print(f"Config      : context.engine={ctx_eng!r}, compression.enabled={comp_en!r}, mode={hop_mode!r} (from {where})")
 PY
   else
     echo "Config      : ${CONFIG_PATH} (missing)"
@@ -311,6 +313,13 @@ if NAME not in plugins["enabled"]:
 disabled = plugins.get("disabled")
 if isinstance(disabled, list) and NAME in disabled:
     plugins["disabled"] = [p for p in disabled if p != NAME]
+
+# A mode set through Hermes's settings editor is read before the section above. Where one is set,
+# --mode has to land there as well, or it would have no effect.
+entries = plugins.get("entries")
+managed = ((entries.get(NAME) or {}).get("settings") if isinstance(entries, dict) and isinstance(entries.get(NAME), dict) else None)
+if isinstance(managed, dict) and managed.get("mode") is not None:
+    managed["mode"] = mode
 
 cfg_path.parent.mkdir(parents=True, exist_ok=True)
 cfg_path.write_text(yaml.safe_dump(data, sort_keys=False, allow_unicode=True), encoding="utf-8")

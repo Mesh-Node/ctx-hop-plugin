@@ -46,6 +46,24 @@ local_attention_layer:
 
 `hop_fetch` is offered to the model only on platforms whose toolset list includes `context_engine` (`platform_toolsets` in `config.yaml`).
 
+### Settings
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `mode` | `dry_run` | `dry_run` logs the frame it would cut and sends every request unchanged. `active` sends the frame. |
+| `ratio_num`, `ratio_den` | `4`, `5` | The trigger line as a fraction of the window: 4/5 is 80%. |
+| `overlap_max_tokens` | `20000` | Token ceiling for the tail carried across a cut. |
+| `overlap_max_fraction` | `0.25` | The same ceiling as a fraction of the window. The smaller of the two applies. |
+| `tool_stub_threshold_tokens` | `500` | A carried tool result above this estimate is sent as a stub. |
+
+Each setting is read from the first of these places that sets it:
+
+1. `plugins.entries.local-attention-layer.settings`, where Hermes keeps plugin settings. The Desktop plugin settings and `hermes plugins config local-attention-layer` write here.
+2. `local_attention_layer:`, a section of its own, as in the block above. `hermes config set local_attention_layer.mode active` writes here.
+3. `ctx_hop:`, that section's name through 0.2.0.
+
+They are read setting by setting, so changing one in the editor leaves the others where they were set. Hermes's settings editor shows only what was set through it: a mode set in a section shows there as the default.
+
 ## Quick start (dry run on `hop64`)
 
 ```bash
@@ -103,7 +121,7 @@ hermes plugins remove ctx-hop
 
 Then restart the gateway. Two things are left where they are, and both keep working:
 
-- **Settings.** A `ctx_hop:` section is read for as long as `local_attention_layer:` is absent or empty, so a profile set to `ctx_hop.mode: active` stays active. Once `local_attention_layer:` holds any setting it is the whole configuration, and `ctx_hop:` is ignored.
+- **Settings.** A `ctx_hop:` section is still read, setting by setting, for anything not set in the two newer places (see [Settings](#settings)), so a profile set to `ctx_hop.mode: active` stays active.
 - **Data.** A home that already holds `ctx-hop/state.sqlite3` and has no `local-attention-layer/` folder keeps using `ctx-hop/`. A session that was already cut keeps its cursor and its header, and its next request is the same frame. Nothing is moved or copied.
 
 To finish the move by hand, stop the gateway, rename the folder `ctx-hop` to `local-attention-layer`, and rename the section `ctx_hop:` to `local_attention_layer:`. `install.sh --apply-config` renames the section for you and replaces a `plugins/ctx-hop` symlink it made earlier; it leaves a copy installed by `hermes plugins install` alone.
@@ -119,13 +137,13 @@ cd ~/Projects/local-attention-layer
 ## Running tests
 
 ```bash
-./run_tests.sh                    # 54 tests, including two that drive a real AIAgent turn loop
+./run_tests.sh                    # 61 tests, including two that drive a real AIAgent turn loop
 ./run_tests.sh -k "d1_ or d4_"    # pytest arguments pass through
 ./run_tests.sh --e2e active 600   # the end-to-end script alone, with its request-by-request report
 ./run_tests.sh --e2e dry_run
 ```
 
-`run_tests.sh` unsets `HERMES_HOME`; every test builds a scratch home. `tests/e2e_wire.py` starts a local scripted model endpoint on a free port, runs real turns with the real store and the real `read_file` and `hop_fetch` tools, and checks what Hermes put on the wire. `tests/test_upgrade_from_ctx_hop.py` covers a home that began under the old name.
+`run_tests.sh` unsets `HERMES_HOME`; every test builds a scratch home. `tests/e2e_wire.py` starts a local scripted model endpoint on a free port, runs real turns with the real store and the real `read_file` and `hop_fetch` tools, and checks what Hermes put on the wire. `tests/test_upgrade_from_ctx_hop.py` covers a home that began under the old name. `tests/test_settings_sources.py` saves settings with Hermes's own writer and reads them back through the engine.
 
 `docs/FIX-REPORT.md` records the defects found in version 0.1.0, the fixes in 0.2.0 and how to verify each. It uses the names the plugin had then.
 
