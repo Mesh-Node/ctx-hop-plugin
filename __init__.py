@@ -1,4 +1,4 @@
-"""ctx-hop unified Hermes v1.0.0 plugin (ContextEngine + /hop command)."""
+"""Local Attention Layer: a Hermes plugin (ContextEngine + /hop command). Named ctx-hop through 0.2.0."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ _REGISTERED_ENGINE: CtxHopEngine | None = None
 
 
 def register(ctx: Any) -> CtxHopEngine:
-    """Register the ctx-hop ContextEngine and the /hop command.
+    """Register the ContextEngine and the /hop command.
 
     No general hooks are registered. The engine measures each request itself inside
     ``select_context()``; Hermes calls ``on_session_reset()`` on the agent's own engine instance.
@@ -29,7 +29,7 @@ def register(ctx: Any) -> CtxHopEngine:
         ctx.register_command(
             "hop",
             handle_hop_command,
-            description="Inspect or control the ctx-hop sliding attention window",
+            description="Inspect or control the Local Attention Layer sliding window",
             args_hint="[status|dry-run|active|slide|reset]",
         )
 

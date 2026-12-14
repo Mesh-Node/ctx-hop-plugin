@@ -1,10 +1,14 @@
-# ctx-hop-plugin
+# Local Attention Layer
 
 Signed GarageAGI.
 
-A sliding attention window for Hermes v1.0.0, packaged as one plugin: a `ContextEngine`, the `/hop` slash command, a dashboard API (`dashboard/plugin_api.py`) and a Desktop pane (`desktop/plugin.js`). It uses documented plugin hooks only, so `hermes update` leaves it in place.
+A sliding attention window for Hermes 1.0.0 and later, packaged as one plugin: a `ContextEngine`, the `/hop` slash command, a dashboard API (`dashboard/plugin_api.py`) and a Desktop pane (`desktop/plugin.js`). It uses documented plugin hooks only, so `hermes update` leaves it in place.
 
 The transcript on disk is the memory. The request Hermes sends is the attention frame. This plugin never rewrites the transcript; it chooses which stored rows each request carries.
+
+Local means the decision and the cut both run on the machine Hermes runs on. No model is asked and no network call is made.
+
+The plugin was named ctx-hop through version 0.2.0. ctx-hop is still the name of the protocol it implements, which is why the command is `/hop`, the tool is `hop_fetch`, and the markers inside a frame read `[ctx-hop attention frame` and `[ctx-hop stub:`. See [Upgrading from ctx-hop](#upgrading-from-ctx-hop).
 
 ## How it works
 
@@ -23,7 +27,7 @@ The transcript on disk is the memory. The request Hermes sends is the attention 
 5. **Faults.** If the frame cannot be built, the engine sends a bounded tail (system prompt plus the newest whole groups inside the overlap budget). A fault never sends the full transcript once a session has been cut.
 6. **Dry run.** `mode: dry_run` computes and logs the same frame in a separate shadow state and returns the request unchanged.
 
-State lives in `<hermes_home>/ctx-hop/state.sqlite3`. One line per provider call goes to `<hermes_home>/ctx-hop/frames.jsonl`.
+State lives in `<hermes_home>/local-attention-layer/state.sqlite3`. One line per provider call goes to `<hermes_home>/local-attention-layer/frames.jsonl`.
 
 ## Requirements in `config.yaml`
 
@@ -31,13 +35,13 @@ State lives in `<hermes_home>/ctx-hop/state.sqlite3`. One line per provider call
 
 ```yaml
 context:
-  engine: ctx-hop          # loads the engine
+  engine: local-attention-layer     # loads the engine
 compression:
-  enabled: false           # nothing is summarized; the frame is the only shrink
+  enabled: false                    # nothing is summarized; the frame is the only shrink
 plugins:
-  enabled: [ctx-hop]       # registers /hop and the dashboard routes
-ctx_hop:
-  mode: dry_run            # or: active
+  enabled: [local-attention-layer]  # registers /hop and the dashboard routes
+local_attention_layer:
+  mode: dry_run                     # or: active
 ```
 
 `hop_fetch` is offered to the model only on platforms whose toolset list includes `context_engine` (`platform_toolsets` in `config.yaml`).
@@ -47,7 +51,7 @@ ctx_hop:
 ```bash
 ./install.sh --profile hop64 --apply-config --mode dry_run   # symlink + config, with a timestamped backup
 ./install.sh --profile hop64 --status
-tail -f ~/.hermes/profiles/hop64/ctx-hop/frames.jsonl
+tail -f ~/.hermes/profiles/hop64/local-attention-layer/frames.jsonl
 ```
 
 The gateway reads plugins and config at start, so a running gateway needs a restart to pick the plugin up.
@@ -78,35 +82,52 @@ Install one reviewed commit, then turn the engine on in dry run. `<sha>` is the 
 
 ```bash
 hermes plugins install https://github.com/Mesh-Node/ctx-hop-plugin --ref <sha> --enable
-hermes config set context.engine ctx-hop
+hermes config set context.engine local-attention-layer
 hermes config set compression.enabled false
-hermes config set ctx_hop.mode dry_run
+hermes config set local_attention_layer.mode dry_run
 ```
 
-Restart the gateway afterwards so it loads the plugin. Leave `ctx_hop.mode` at `dry_run` until the shadow cuts in `ctx-hop/frames.jsonl` look right.
+Restart the gateway afterwards so it loads the plugin. Leave `local_attention_layer.mode` at `dry_run` until the shadow cuts in `local-attention-layer/frames.jsonl` look right.
 
-What this plugin does on a machine: no network calls, no shell commands, no child processes, no credentials, no telemetry, no self-update. It reads the session transcript through the Hermes store and writes only `<hermes_home>/ctx-hop/state.sqlite3` and `<hermes_home>/ctx-hop/frames.jsonl`. `frames.jsonl` holds the frame header text, which quotes the start of the user's request. In `active` mode it changes which stored rows each outgoing request carries.
+What this plugin does on a machine: no network calls, no shell commands, no child processes, no credentials, no telemetry, no self-update. It reads the session transcript through the Hermes store and writes only `state.sqlite3` and `frames.jsonl` in its data folder, `<hermes_home>/local-attention-layer/`. `frames.jsonl` holds the frame header text, which quotes the start of the user's request. In `active` mode it changes which stored rows each outgoing request carries.
+
+## Upgrading from ctx-hop
+
+Versions through 0.2.0 were named ctx-hop: the plugin folder was `plugins/ctx-hop`, the engine was `context.engine: ctx-hop`, the settings sat under `ctx_hop:` and the data folder was `<hermes_home>/ctx-hop/`. From a normal terminal, once per profile (set `HERMES_HOME` for a profile other than the default):
+
+```bash
+hermes plugins install https://github.com/Mesh-Node/ctx-hop-plugin --ref <sha> --enable
+hermes config set context.engine local-attention-layer
+hermes plugins remove ctx-hop
+```
+
+Then restart the gateway. Two things are left where they are, and both keep working:
+
+- **Settings.** A `ctx_hop:` section is read for as long as `local_attention_layer:` is absent or empty, so a profile set to `ctx_hop.mode: active` stays active. Once `local_attention_layer:` holds any setting it is the whole configuration, and `ctx_hop:` is ignored.
+- **Data.** A home that already holds `ctx-hop/state.sqlite3` and has no `local-attention-layer/` folder keeps using `ctx-hop/`. A session that was already cut keeps its cursor and its header, and its next request is the same frame. Nothing is moved or copied.
+
+To finish the move by hand, stop the gateway, rename the folder `ctx-hop` to `local-attention-layer`, and rename the section `ctx_hop:` to `local_attention_layer:`. `install.sh --apply-config` renames the section for you and replaces a `plugins/ctx-hop` symlink it made earlier; it leaves a copy installed by `hermes plugins install` alone.
 
 ## Installing on Omarchy (Arch Linux)
 
 ```bash
-git clone <repo-url> ~/Projects/ctx-hop-plugin
-cd ~/Projects/ctx-hop-plugin
+git clone <repo-url> ~/Projects/local-attention-layer
+cd ~/Projects/local-attention-layer
 ./install.sh --apply-config --mode dry_run
 ```
 
 ## Running tests
 
 ```bash
-./run_tests.sh                    # 47 tests, including two that drive a real AIAgent turn loop
+./run_tests.sh                    # 54 tests, including two that drive a real AIAgent turn loop
 ./run_tests.sh -k "d1_ or d4_"    # pytest arguments pass through
 ./run_tests.sh --e2e active 600   # the end-to-end script alone, with its request-by-request report
 ./run_tests.sh --e2e dry_run
 ```
 
-`run_tests.sh` unsets `HERMES_HOME`; every test builds a scratch home. `tests/e2e_wire.py` starts a local scripted model endpoint on a free port, runs real turns with the real store and the real `read_file` and `hop_fetch` tools, and checks what Hermes put on the wire.
+`run_tests.sh` unsets `HERMES_HOME`; every test builds a scratch home. `tests/e2e_wire.py` starts a local scripted model endpoint on a free port, runs real turns with the real store and the real `read_file` and `hop_fetch` tools, and checks what Hermes put on the wire. `tests/test_upgrade_from_ctx_hop.py` covers a home that began under the old name.
 
-`docs/FIX-REPORT.md` records the defects found in version 0.1.0, the fixes in 0.2.0 and how to verify each.
+`docs/FIX-REPORT.md` records the defects found in version 0.1.0, the fixes in 0.2.0 and how to verify each. It uses the names the plugin had then.
 
 ## License
 
@@ -114,4 +135,4 @@ MIT. See [LICENSE](LICENSE).
 
 ## About
 
-Made by Mark Snow Jr at GarageAGI. ctx-hop is an independent community plugin and is not affiliated with or endorsed by Nous Research.
+Made by Mark Snow Jr at GarageAGI. Local Attention Layer is an independent community plugin and is not affiliated with or endorsed by Nous Research.

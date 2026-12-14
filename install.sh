@@ -2,7 +2,9 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PLUGIN_NAME="ctx-hop"
+PLUGIN_NAME="local-attention-layer"
+# The name this plugin had through 0.2.0. An install under that name is recognised, never overwritten.
+LEGACY_NAME="ctx-hop"
 
 PROFILE=""
 APPLY_CONFIG=0
@@ -15,21 +17,23 @@ usage() {
   cat <<'EOF'
 Usage: install.sh [OPTIONS]
 
-Install, inspect, or remove the ctx-hop unified Hermes plugin symlink.
+Install, inspect, or remove the local-attention-layer Hermes plugin symlink.
 Works on macOS and Linux (including Arch / Omarchy).
 
 Options:
   --profile <name>    Target Hermes profile (default: $HERMES_HOME or ~/.hermes).
                       Use "default" for ~/.hermes, or e.g. "hop64" for ~/.hermes/profiles/hop64.
   --apply-config      Back up config.yaml and configure:
-                        context.engine: ctx-hop
+                        context.engine: local-attention-layer
                         compression.enabled: false
-                        ctx_hop.mode: <dry_run|active>
-                      and ensure ctx-hop is in plugins.enabled (when that list exists).
+                        local_attention_layer.mode: <dry_run|active>
+                      and ensure local-attention-layer is in plugins.enabled.
+                      An existing ctx_hop: section (the plugin's name through 0.2.0) is carried
+                      over to local_attention_layer: with its values unchanged.
   --mode <mode>       Mode for --apply-config: dry_run (default) or active.
   --status            Show installation, config, and frames.jsonl telemetry status.
-  --uninstall         Remove the plugins/ctx-hop symlink (keeps logs/state).
-  --purge             With --uninstall, also remove <home>/ctx-hop/ state and logs.
+  --uninstall         Remove the plugins/local-attention-layer symlink (keeps logs/state).
+  --purge             With --uninstall, also remove the plugin's data folder (state and logs).
   -h, --help          Show this help message.
 EOF
 }
@@ -131,7 +135,13 @@ find_python() {
 
 TARGET_HOME="$(resolve_target_home)"
 PLUGIN_DEST="${TARGET_HOME}/plugins/${PLUGIN_NAME}"
-DATA_DIR="${TARGET_HOME}/ctx-hop"
+LEGACY_DEST="${TARGET_HOME}/plugins/${LEGACY_NAME}"
+# Same rule as data_dir_for() in config.py: a home that already holds ctx-hop/state.sqlite3 and has no
+# local-attention-layer/ folder keeps using the old folder.
+DATA_DIR="${TARGET_HOME}/${PLUGIN_NAME}"
+if [[ ! -e "$DATA_DIR" && -f "${TARGET_HOME}/${LEGACY_NAME}/state.sqlite3" ]]; then
+  DATA_DIR="${TARGET_HOME}/${LEGACY_NAME}"
+fi
 CONFIG_PATH="${TARGET_HOME}/config.yaml"
 
 if [[ "$SHOW_STATUS" -eq 1 ]]; then
@@ -143,6 +153,10 @@ if [[ "$SHOW_STATUS" -eq 1 ]]; then
   else
     echo "Plugin link : not installed"
   fi
+  if [[ -e "$LEGACY_DEST" || -L "$LEGACY_DEST" ]]; then
+    echo "Old install : ${LEGACY_DEST} is still present (the plugin's name through 0.2.0)"
+  fi
+  echo "Data folder : ${DATA_DIR}"
   if [[ -f "${DATA_DIR}/frames.jsonl" ]]; then
     line_count="$(wc -l < "${DATA_DIR}/frames.jsonl" | tr -d ' ')"
     echo "Frames log  : ${DATA_DIR}/frames.jsonl (${line_count} entries)"
@@ -169,8 +183,14 @@ except Exception as exc:
     sys.exit(0)
 ctx_eng = (data.get("context") or {}).get("engine")
 comp_en = (data.get("compression") or {}).get("enabled")
-hop_mode = (data.get("ctx_hop") or {}).get("mode")
-print(f"Config      : context.engine={ctx_eng!r}, compression.enabled={comp_en!r}, ctx_hop.mode={hop_mode!r}")
+# The section the engine reads: local_attention_layer when it holds settings, else an older ctx_hop.
+section_name, section = "local_attention_layer", data.get("local_attention_layer")
+if not (isinstance(section, dict) and section):
+    legacy = data.get("ctx_hop")
+    if isinstance(legacy, dict) and legacy:
+        section_name, section = "ctx_hop", legacy
+hop_mode = section.get("mode") if isinstance(section, dict) else None
+print(f"Config      : context.engine={ctx_eng!r}, compression.enabled={comp_en!r}, {section_name}.mode={hop_mode!r}")
 PY
   else
     echo "Config      : ${CONFIG_PATH} (missing)"
@@ -197,6 +217,16 @@ fi
 
 mkdir -p "${TARGET_HOME}/plugins"
 
+# A symlink at plugins/ctx-hop is this script's own link from before the rename. Left in place, the same
+# code would load twice under two names, so it is replaced by the new link. A real directory there came
+# from `hermes plugins install` and is left alone.
+if [[ -L "$LEGACY_DEST" ]]; then
+  rm -f "$LEGACY_DEST"
+  echo "Removed old symlink: ${LEGACY_DEST}"
+elif [[ -e "$LEGACY_DEST" ]]; then
+  echo "Note: ${LEGACY_DEST} is an installed copy under the old name. Remove it with: hermes plugins remove ${LEGACY_NAME}"
+fi
+
 if [[ -L "$PLUGIN_DEST" ]]; then
   current_target="$(readlink "$PLUGIN_DEST")"
   if [[ "$current_target" != "$SCRIPT_DIR" ]]; then
@@ -218,8 +248,8 @@ if [[ "$APPLY_CONFIG" -eq 1 ]]; then
   PY_BIN="$(find_python)"
   if [[ -f "$CONFIG_PATH" ]]; then
     ts="$(date +%Y%m%dT%H%M%S)"
-    cp "$CONFIG_PATH" "${CONFIG_PATH}.bak-ctx-hop-${ts}"
-    echo "Backed up config: ${CONFIG_PATH}.bak-ctx-hop-${ts}"
+    cp "$CONFIG_PATH" "${CONFIG_PATH}.bak-${PLUGIN_NAME}-${ts}"
+    echo "Backed up config: ${CONFIG_PATH}.bak-${PLUGIN_NAME}-${ts}"
   fi
   "$PY_BIN" - "$CONFIG_PATH" "$MODE" <<'PY'
 import sys
@@ -247,7 +277,9 @@ ctx = data.setdefault("context", {})
 if not isinstance(ctx, dict):
     ctx = {}
     data["context"] = ctx
-ctx["engine"] = "ctx-hop"
+NAME, LEGACY_NAME = "local-attention-layer", "ctx-hop"
+SECTION, LEGACY_SECTION = "local_attention_layer", "ctx_hop"
+ctx["engine"] = NAME
 
 comp = data.setdefault("compression", {})
 if not isinstance(comp, dict):
@@ -255,10 +287,13 @@ if not isinstance(comp, dict):
     data["compression"] = comp
 comp["enabled"] = False
 
-hop = data.setdefault("ctx_hop", {})
+# Settings an older install wrote under ctx_hop move to the new section name with their values unchanged.
+if not (isinstance(data.get(SECTION), dict) and data.get(SECTION)) and isinstance(data.get(LEGACY_SECTION), dict):
+    data[SECTION] = data.pop(LEGACY_SECTION)
+hop = data.setdefault(SECTION, {})
 if not isinstance(hop, dict):
     hop = {}
-    data["ctx_hop"] = hop
+    data[SECTION] = hop
 hop["mode"] = mode
 
 # context.engine loads the engine on its own. The /hop command and the dashboard routes come from the
@@ -269,15 +304,17 @@ if not isinstance(plugins, dict):
     data["plugins"] = plugins
 if not isinstance(plugins.get("enabled"), list):
     plugins["enabled"] = []
-if "ctx-hop" not in plugins["enabled"]:
-    plugins["enabled"].append("ctx-hop")
+# One enabled copy: the old name leaves the list as the new one enters it.
+plugins["enabled"] = [p for p in plugins["enabled"] if p != LEGACY_NAME]
+if NAME not in plugins["enabled"]:
+    plugins["enabled"].append(NAME)
 disabled = plugins.get("disabled")
-if isinstance(disabled, list) and "ctx-hop" in disabled:
-    plugins["disabled"] = [p for p in disabled if p != "ctx-hop"]
+if isinstance(disabled, list) and NAME in disabled:
+    plugins["disabled"] = [p for p in disabled if p != NAME]
 
 cfg_path.parent.mkdir(parents=True, exist_ok=True)
 cfg_path.write_text(yaml.safe_dump(data, sort_keys=False, allow_unicode=True), encoding="utf-8")
-print(f"Updated {cfg_path}: context.engine='ctx-hop', compression.enabled=False, ctx_hop.mode={mode!r}")
+print(f"Updated {cfg_path}: context.engine={NAME!r}, compression.enabled=False, {SECTION}.mode={mode!r}")
 PY
 fi
 

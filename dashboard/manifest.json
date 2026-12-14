@@ -1,4 +1,4 @@
 {
-  "name": "ctx-hop",
+  "name": "local-attention-layer",
   "api": "plugin_api.py"
 }

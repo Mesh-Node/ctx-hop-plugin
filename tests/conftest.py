@@ -98,10 +98,10 @@ class Kit:
 
     def write_config(self, mode: str = "active", **ctx_hop: Any) -> None:
         (self.home / "plugins").mkdir(parents=True, exist_ok=True)
-        link = self.home / "plugins" / "ctx-hop"
+        link = self.home / "plugins" / "local-attention-layer"
         if not link.exists():
             link.symlink_to(REPO_ROOT)
-        lines = ["context:", "  engine: ctx-hop", "compression:", "  enabled: false", "ctx_hop:", f"  mode: {mode}"]
+        lines = ["context:", "  engine: local-attention-layer", "compression:", "  enabled: false", "local_attention_layer:", f"  mode: {mode}"]
         lines += [f"  {key}: {value}" for key, value in ctx_hop.items()]
         (self.home / "config.yaml").write_text("\n".join(lines) + "\n", encoding="utf-8")
         self.monkeypatch.setenv("HERMES_HOME", str(self.home))
@@ -115,8 +115,8 @@ class Kit:
 
         if mode is not None:
             self.write_config(mode, **ctx_hop)
-        engine = load_context_engine("ctx-hop")
-        assert engine is not None, "Hermes did not load the ctx-hop engine from the scratch home"
+        engine = load_context_engine("local-attention-layer")
+        assert engine is not None, "Hermes did not load the engine from the scratch home"
         engine = engine.clone_for_agent()
         engine.update_model("hop64:latest", window)
         engine.bind_session_state(None, session, persistence=self.persistence())
@@ -151,7 +151,7 @@ class Kit:
     # ---- reading results --------------------------------------------------------------------------
 
     def events(self, kind: Optional[str] = None) -> list[dict[str, Any]]:
-        path = self.home / "ctx-hop" / "frames.jsonl"
+        path = self.home / "local-attention-layer" / "frames.jsonl"
         if not path.is_file():
             return []
         out = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]

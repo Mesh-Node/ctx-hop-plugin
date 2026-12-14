@@ -1,5 +1,7 @@
 # ctx-hop plugin: fix report, 0.1.0 to 0.2.0
 
+Note: this plugin has been named local-attention-layer since 0.3.0. This report is kept as written, with the names and paths the plugin had at 0.2.0.
+
 Date: 2026-12-10
 Hermes under test: `~/.hermes/hermes-agent`, tag v1.0.0, commit `2e0157dd93`
 Audience: an agent asked to verify this fix independently. Everything needed is on this Mac at the paths below.

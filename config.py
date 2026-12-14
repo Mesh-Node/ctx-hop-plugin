@@ -1,4 +1,4 @@
-"""Configuration and home-directory resolution for the ctx-hop plugin."""
+"""Configuration and home-directory resolution for the local-attention-layer plugin."""
 
 from __future__ import annotations
 
@@ -10,10 +10,20 @@ from typing import Any, Mapping, Optional
 VALID_MODES = frozenset({"dry_run", "active"})
 DEFAULT_LOG_MAX_BYTES = 20 * 1024 * 1024
 
+# The plugin's own name: its manifest name, its folder under plugins/, and the context.engine value.
+PLUGIN_NAME = "local-attention-layer"
+# The settings section in config.yaml, and the folder under the Hermes home that holds state and logs.
+CONFIG_SECTION = "local_attention_layer"
+DATA_DIR_NAME = "local-attention-layer"
+# This plugin was named ctx-hop through 0.2.0. An install that began under that name keeps working:
+# its settings section is read while the new one is absent or empty, and its data folder stays in use.
+LEGACY_CONFIG_SECTION = "ctx_hop"
+LEGACY_DATA_DIR_NAME = "ctx-hop"
+
 
 @dataclass(frozen=True, slots=True)
 class HopConfig:
-    """Immutable ctx-hop runtime configuration."""
+    """Immutable runtime configuration."""
 
     mode: str = "dry_run"
     ratio_num: int = 4
@@ -55,6 +65,20 @@ def profile_name_from_home(hermes_home: Path) -> str:
     if resolved.parent.name == "profiles" and resolved.name:
         return resolved.name
     return "default"
+
+
+def data_dir_for(hermes_home: Path) -> Path:
+    """The folder this plugin keeps its state and frame log in, under one Hermes home.
+
+    A home that already holds ``ctx-hop/state.sqlite3`` (an install from before the rename) and has no
+    ``local-attention-layer/`` folder keeps using the old one, so a session that was already cut keeps
+    its cursor. Nothing is moved or copied.
+    """
+    current = hermes_home / DATA_DIR_NAME
+    legacy = hermes_home / LEGACY_DATA_DIR_NAME
+    if not current.exists() and (legacy / "state.sqlite3").is_file():
+        return legacy
+    return current
 
 
 def _load_yaml_dict(path: Path) -> dict[str, Any]:
@@ -109,10 +133,25 @@ def normalize_mode(raw: Any, default: str = "dry_run") -> str:
     return default
 
 
+def settings_section(raw_config: Optional[Mapping[str, Any]]) -> Optional[Mapping[str, Any]]:
+    """``local_attention_layer:`` when it holds settings, else the ``ctx_hop:`` section of an older install.
+
+    An empty new section carries no settings, so it does not hide a populated old one: an upgraded install
+    that set ``ctx_hop.mode: active`` stays active.
+    """
+    if not isinstance(raw_config, Mapping):
+        return None
+    for key in (CONFIG_SECTION, LEGACY_CONFIG_SECTION):
+        section = raw_config.get(key)
+        if isinstance(section, Mapping) and section:
+            return section
+    return None
+
+
 def parse_hop_config(raw_config: Optional[Mapping[str, Any]]) -> HopConfig:
     """Build a HopConfig from an already-loaded config mapping."""
-    section = raw_config.get("ctx_hop") if isinstance(raw_config, Mapping) else None
-    if not isinstance(section, Mapping):
+    section = settings_section(raw_config)
+    if section is None:
         return HopConfig()
     mode = normalize_mode(section.get("mode"), default="dry_run")
     ratio_num = _as_positive_int(section.get("ratio_num"), 4, minimum=1)

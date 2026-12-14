@@ -1,4 +1,4 @@
-"""Dashboard / Desktop backend API routes for ctx-hop (/api/plugins/ctx-hop/)."""
+"""Dashboard / Desktop backend API routes (/api/plugins/local-attention-layer/)."""
 
 import importlib.util
 import re
@@ -10,7 +10,9 @@ from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel
 
 _PLUGIN_ROOT = Path(__file__).resolve().parent.parent
-_PKG_ALIAS = "_ctx_hop_plugin_pkg"
+# Not the alias the plugin used while it was named ctx-hop: with both folders installed, a shared alias
+# would hand this API the other copy's modules.
+_PKG_ALIAS = "_local_attention_layer_plugin_pkg"
 
 
 def _ensure_plugin_pkg() -> str:
@@ -22,7 +24,7 @@ def _ensure_plugin_pkg() -> str:
             submodule_search_locations=[str(_PLUGIN_ROOT)],
         )
         if spec is None or spec.loader is None:
-            raise RuntimeError(f"Unable to locate ctx-hop package at {_PLUGIN_ROOT}")
+            raise RuntimeError(f"Unable to locate the plugin package at {_PLUGIN_ROOT}")
         pkg = importlib.util.module_from_spec(spec)
         sys.modules[_PKG_ALIAS] = pkg
     return _PKG_ALIAS

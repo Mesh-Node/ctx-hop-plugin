@@ -21,7 +21,7 @@ from typing import Any, Mapping, Optional
 
 from agent.context_engine import ContextEngine
 
-from .config import HopConfig, load_hop_config, profile_name_from_home, resolve_hermes_home
+from .config import PLUGIN_NAME, HopConfig, load_hop_config, profile_name_from_home, resolve_hermes_home
 from .frame import (
     FrameError,
     align_rows,
@@ -169,7 +169,7 @@ class CtxHopEngine(ContextEngine):
 
     @property
     def name(self) -> str:
-        return "ctx-hop"
+        return PLUGIN_NAME
 
     # ------------------------------------------------------------------ lifecycle
 

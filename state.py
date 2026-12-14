@@ -11,7 +11,13 @@ from dataclasses import asdict, dataclass, fields
 from pathlib import Path
 from typing import Any, Optional
 
-from .config import DEFAULT_LOG_MAX_BYTES, normalize_mode, profile_name_from_home, resolve_hermes_home
+from .config import (
+    DEFAULT_LOG_MAX_BYTES,
+    data_dir_for,
+    normalize_mode,
+    profile_name_from_home,
+    resolve_hermes_home,
+)
 
 # Fields that exist once for the live frame and once, prefixed ``shadow_``, for the dry-run frame.
 SIDE_FIELDS = (
@@ -143,12 +149,12 @@ def _state_to_params(state: SessionCursorState) -> tuple[Any, ...]:
 
 
 class HopStateStore:
-    """Thread- and process-safe SQLite store under ``<hermes_home>/ctx-hop/state.sqlite3``."""
+    """Thread- and process-safe SQLite store: ``state.sqlite3`` in the plugin's data folder (``data_dir_for``)."""
 
     def __init__(self, hermes_home: Optional[Path | str] = None):
         self.hermes_home = resolve_hermes_home(hermes_home)
         self.profile = profile_name_from_home(self.hermes_home)
-        self.data_dir = self.hermes_home / "ctx-hop"
+        self.data_dir = data_dir_for(self.hermes_home)
         self.db_path = self.data_dir / "state.sqlite3"
         self._lock = threading.Lock()
         self._initialized = False
@@ -253,11 +259,11 @@ class HopStateStore:
 
 
 class FrameLogger:
-    """Append-only rotating JSONL logger under ``<hermes_home>/ctx-hop/frames.jsonl``."""
+    """Append-only rotating JSONL logger: ``frames.jsonl`` in the plugin's data folder (``data_dir_for``)."""
 
     def __init__(self, hermes_home: Optional[Path | str] = None, *, max_bytes: int = DEFAULT_LOG_MAX_BYTES):
         self.hermes_home = resolve_hermes_home(hermes_home)
-        self.data_dir = self.hermes_home / "ctx-hop"
+        self.data_dir = data_dir_for(self.hermes_home)
         self.log_path = self.data_dir / "frames.jsonl"
         self.max_bytes = max(64 * 1024, int(max_bytes))
         self._lock = threading.Lock()

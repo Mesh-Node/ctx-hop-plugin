@@ -1,11 +1,11 @@
-"""Slash command handler (``/hop``) for inspecting and controlling ctx-hop."""
+"""Slash command handler (``/hop``) for inspecting and controlling the local-attention-layer engine."""
 
 from __future__ import annotations
 
 from pathlib import Path
 from typing import Any, Optional
 
-from .config import load_hop_config, profile_name_from_home, resolve_hermes_home
+from .config import PLUGIN_NAME, data_dir_for, load_hop_config, profile_name_from_home, resolve_hermes_home
 from .metrics import threshold_tokens_for
 from .state import HopStateStore
 
@@ -34,7 +34,7 @@ def _resolve_store_for_command(
         try:
             if HopStateStore(home).get(session_id) is None:
                 for other in _profile_homes(home):
-                    if other == home or not (other / "ctx-hop" / "state.sqlite3").is_file():
+                    if other == home or not (data_dir_for(other) / "state.sqlite3").is_file():
                         continue
                     if HopStateStore(other).get(session_id) is not None:
                         home = other
@@ -64,8 +64,8 @@ def handle_hop_command(
     if not sid:
         sessions = store.list_sessions(limit=5)
         if not sessions:
-            return f"ctx-hop ({profile_name_from_home(home)}): default mode={cfg.mode}; no sessions recorded yet."
-        lines = [f"ctx-hop ({profile_name_from_home(home)}, default={cfg.mode}):"]
+            return f"{PLUGIN_NAME} ({profile_name_from_home(home)}): default mode={cfg.mode}; no sessions recorded yet."
+        lines = [f"{PLUGIN_NAME} ({profile_name_from_home(home)}, default={cfg.mode}):"]
         for s in sessions:
             mode = s.mode_override or cfg.mode
             lines.append(
@@ -83,7 +83,7 @@ def handle_hop_command(
         slides = state.shadow_slide_count if shadow else state.slide_count
         pending = state.shadow_pending_slide if shadow else state.pending_slide
         parts = [
-            f"ctx-hop [{state.profile}] session={sid}",
+            f"{PLUGIN_NAME} [{state.profile}] session={sid}",
             f"mode={mode} (config default={cfg.mode})",
             f"peak={state.peak_prompt_tokens:,} / {state.context_length:,} (80% cut={thresh:,})",
             f"slides={slides}, cursor={cursor or 'none'}" + (", slide armed for the next call" if pending else ""),
@@ -96,11 +96,11 @@ def handle_hop_command(
 
     if sub in {"dry-run", "dry_run", "dry"}:
         state = store.set_mode_override(sid, "dry_run")
-        return f"ctx-hop: session {state.session_id} switched to dry_run (logs shadow frames, leaves requests unchanged)."
+        return f"{PLUGIN_NAME}: session {state.session_id} switched to dry_run (logs shadow frames, leaves requests unchanged)."
 
     if sub in {"active", "on"}:
         state = store.set_mode_override(sid, "active")
-        return f"ctx-hop: session {state.session_id} switched to active (sliding attention window armed at >80%)."
+        return f"{PLUGIN_NAME}: session {state.session_id} switched to active (sliding attention window armed at >80%)."
 
     if sub in {"slide", "now"}:
         state = store.get_or_create(sid, profile=profile_name_from_home(home))
@@ -108,10 +108,10 @@ def handle_hop_command(
         is_shadow = mode == "dry_run"
         store.request_slide(sid, shadow=is_shadow)
         label = "shadow slide" if is_shadow else "slide"
-        return f"ctx-hop: armed one {label} on the next provider call for session {sid}."
+        return f"{PLUGIN_NAME}: armed one {label} on the next provider call for session {sid}."
 
     if sub == "reset":
         store.reset_session(sid)
-        return f"ctx-hop: cleared cursor and peak counters for session {sid}."
+        return f"{PLUGIN_NAME}: cleared cursor and peak counters for session {sid}."
 
     return "Usage: /hop [status|dry-run|active|slide|reset]"

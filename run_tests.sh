@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run the ctx-hop test suite against the installed Hermes checkout.
+# Run the test suite against the installed Hermes checkout.
 #
 #   ./run_tests.sh                 # everything, including the two real-agent end-to-end tests
 #   ./run_tests.sh -k "d1_ or d4_" # any pytest arguments pass through
@@ -42,7 +42,7 @@ echo "python          : $("$PY" -c 'import sys; print(sys.version.split()[0])')"
 
 if [[ "${1:-}" == "--e2e" ]]; then
   shift
-  SCRATCH="$(mktemp -d "${TMPDIR:-/tmp}/ctx-hop-e2e.XXXXXX")"
+  SCRATCH="$(mktemp -d "${TMPDIR:-/tmp}/local-attention-layer-e2e.XXXXXX")"
   echo "scratch         : $SCRATCH"
   exec "$PY" tests/e2e_wire.py "$SCRATCH" "$@"
 fi

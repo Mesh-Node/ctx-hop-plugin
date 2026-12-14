@@ -1,4 +1,4 @@
-"""End-to-end check of the ctx-hop plugin inside a real Hermes v1.0.0 AIAgent turn loop.
+"""End-to-end check of the plugin inside a real Hermes AIAgent turn loop.
 
 Nothing here touches the live Hermes home. A scratch HERMES_HOME is built under the directory given as
 argv[1]; the model endpoint is a local HTTP server started by this script on a free port. That server
@@ -132,7 +132,7 @@ def main() -> int:
     files = scratch / "files"
     (home / "plugins").mkdir(parents=True, exist_ok=True)
     files.mkdir(parents=True, exist_ok=True)
-    link = home / "plugins" / "ctx-hop"
+    link = home / "plugins" / "local-attention-layer"
     if not link.exists():
         link.symlink_to(PLUGIN)
 
@@ -144,9 +144,9 @@ def main() -> int:
     (home / "config.yaml").write_text(
         "model:\n"
         f"  default: {MODEL}\n  provider: custom\n  base_url: {base_url}\n  context_length: {WINDOW}\n"
-        "context:\n  engine: ctx-hop\n"
+        "context:\n  engine: local-attention-layer\n"
         "compression:\n  enabled: false\n"
-        f"ctx_hop:\n  mode: {mode}\n" + (f"  overlap_max_tokens: {overlap}\n" if overlap else "") +
+        f"local_attention_layer:\n  mode: {mode}\n" + (f"  overlap_max_tokens: {overlap}\n" if overlap else "") +
         "memory:\n  memory_enabled: false\n  user_profile_enabled: false\n",
         encoding="utf-8",
     )
@@ -200,8 +200,8 @@ def main() -> int:
           f"threshold_tokens={engine.threshold_tokens} compression_enabled={agent.compression_enabled}")
     tools = [t["function"]["name"] for t in agent.tools]
     print(f"hop_fetch registered as a tool: {'hop_fetch' in tools}")
-    check("Hermes loaded the ctx-hop engine with compression disabled",
-          getattr(engine, "name", "") == "ctx-hop" and agent.compression_enabled is False)
+    check("Hermes loaded the local-attention-layer engine with compression disabled",
+          getattr(engine, "name", "") == "local-attention-layer" and agent.compression_enabled is False)
     check("the engine reads the configured window", engine.context_length == WINDOW)
     check("hop_fetch is registered as a tool", "hop_fetch" in tools)
 
@@ -352,7 +352,7 @@ def main() -> int:
     finally:
         store.close()
 
-    log = home / "ctx-hop" / "frames.jsonl"
+    log = home / "local-attention-layer" / "frames.jsonl"
     events = [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
     kinds: dict[str, int] = {}
     for e in events:

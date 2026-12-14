@@ -1,5 +1,5 @@
-// ctx-hop Desktop plugin half — plain ESM, zero build step.
-// Auto-reconciled from <hermes_home>/plugins/ctx-hop/desktop/plugin.js.
+// Local Attention Layer, Desktop half — plain ESM, zero build step.
+// Auto-reconciled from <hermes_home>/plugins/local-attention-layer/desktop/plugin.js.
 
 import {
   PALETTE_AREA,
@@ -114,10 +114,10 @@ function HopPane({ ctx }) {
         body: { profile, session_id: sessionId, mode: nextMode },
       })
       haptic('tap')
-      host.notify({ kind: 'info', message: `ctx-hop: ${sessionId.slice(0, 12)} → ${nextMode}` })
+      host.notify({ kind: 'info', message: `Local Attention Layer: ${sessionId.slice(0, 12)} → ${nextMode}` })
       await refresh()
     } catch (err) {
-      host.notifyError(err, 'Failed to switch ctx-hop mode')
+      host.notifyError(err, 'Failed to switch Local Attention Layer mode')
     } finally {
       setBusyAction(false)
     }
@@ -132,10 +132,10 @@ function HopPane({ ctx }) {
         body: { profile, session_id: sessionId },
       })
       haptic('tap')
-      host.notify({ kind: 'info', message: `ctx-hop: armed ${mode === 'dry_run' ? 'shadow ' : ''}slide for next call` })
+      host.notify({ kind: 'info', message: `Local Attention Layer: armed ${mode === 'dry_run' ? 'shadow ' : ''}slide for next call` })
       await refresh()
     } catch (err) {
-      host.notifyError(err, 'Failed to arm ctx-hop slide')
+      host.notifyError(err, 'Failed to arm a Local Attention Layer slide')
     } finally {
       setBusyAction(false)
     }
@@ -261,7 +261,7 @@ function HopPane({ ctx }) {
         children: [
           jsx('div', { className: 'font-medium text-(--ui-text-secondary)', children: 'Recent Frame Log' }),
           frames.length === 0
-            ? jsx('div', { className: 'text-(--ui-text-tertiary)', children: 'No ctx-hop events logged yet.' })
+            ? jsx('div', { className: 'text-(--ui-text-tertiary)', children: 'No frames logged yet.' })
             : jsx('ul', {
                 className: 'flex flex-col gap-1',
                 children: frames.map((item, idx) =>
@@ -360,8 +360,8 @@ function HopStatusChip({ ctx }) {
 }
 
 export default {
-  id: 'ctx-hop',
-  name: 'ctx-hop',
+  id: 'local-attention-layer',
+  name: 'Local Attention Layer',
   defaultEnabled: true,
   register(ctx) {
     ctx.registerMany([
@@ -382,11 +382,11 @@ export default {
         id: 'palette-refresh',
         area: PALETTE_AREA,
         data: {
-          id: 'ctx-hop.refresh',
-          label: 'ctx-hop: Refresh Hop Window',
+          id: 'local-attention-layer.refresh',
+          label: 'Local Attention Layer: Refresh Hop Window',
           keywords: ['hop', 'context', 'window', 'slide'],
           run: () => {
-            host.notify({ kind: 'info', message: 'ctx-hop active — check the Hop Window pane' })
+            host.notify({ kind: 'info', message: 'Local Attention Layer is loaded. Check the Hop Window pane.' })
           },
         },
       },

@@ -25,14 +25,14 @@ def test_real_hermes_loads_context_engine_from_symlink_and_clones(kit):
     from plugins.context_engine import load_context_engine
 
     kit.write_config("dry_run")
-    engine = load_context_engine("ctx-hop")
+    engine = load_context_engine("local-attention-layer")
     assert engine is not None
-    assert engine.name == "ctx-hop"
+    assert engine.name == "local-attention-layer"
     assert engine.should_compress() is False
 
     clone = engine.clone_for_agent()
     assert clone is not engine
-    assert clone.name == "ctx-hop"
+    assert clone.name == "local-attention-layer"
     clone.update_model("hop64:latest", 65_536)
     assert clone.context_length == 65_536
     assert clone.threshold_tokens == THRESHOLD_64K
@@ -565,10 +565,10 @@ def test_hop_command_is_registered_by_hermes_once_the_plugin_is_enabled(kit):
     assert "hop" not in hermes_plugins.get_plugin_commands(), "context.engine alone does not register /hop"
 
     with (kit.home / "config.yaml").open("a", encoding="utf-8") as fh:
-        fh.write("plugins:\n  enabled:\n    - ctx-hop\n")
+        fh.write("plugins:\n  enabled:\n    - local-attention-layer\n")
     hermes_plugins.discover_plugins(force=True)
     assert "hop" in hermes_plugins.get_plugin_commands()
-    assert hermes_plugins.get_plugin_context_engine().name == "ctx-hop"
+    assert hermes_plugins.get_plugin_context_engine().name == "local-attention-layer"
 
 
 def test_home_resolution_follows_the_profile_hermes_has_bound(tmp_path, monkeypatch):
@@ -601,7 +601,7 @@ def test_state_store_adds_new_columns_to_a_store_written_by_version_0_1(tmp_path
 
     from ctx_hop_plugin.state import HopStateStore
 
-    data_dir = tmp_path / "ctx-hop"
+    data_dir = tmp_path / "local-attention-layer"
     data_dir.mkdir()
     conn = sqlite3.connect(str(data_dir / "state.sqlite3"))
     conn.execute(
@@ -624,15 +624,15 @@ def test_state_store_adds_new_columns_to_a_store_written_by_version_0_1(tmp_path
 def test_desktop_reconcile_and_dashboard_plugin_api(tmp_path, monkeypatch):
     hermes_home = tmp_path / "home"
     (hermes_home / "plugins").mkdir(parents=True)
-    (hermes_home / "plugins" / "ctx-hop").symlink_to(REPO_ROOT)
+    (hermes_home / "plugins" / "local-attention-layer").symlink_to(REPO_ROOT)
     (hermes_home / "desktop-plugins").mkdir(parents=True)
     monkeypatch.setenv("HERMES_HOME", str(hermes_home))
 
     from hermes_cli.desktop_plugin_halves import reconcile_desktop_halves
 
     reconcile_desktop_halves(hermes_home, hermes_home / "desktop-plugins")
-    published_js = hermes_home / "desktop-plugins" / "ctx-hop" / "plugin.js"
-    marker = hermes_home / "desktop-plugins" / "ctx-hop" / ".hermes-package.json"
+    published_js = hermes_home / "desktop-plugins" / "local-attention-layer" / "plugin.js"
+    marker = hermes_home / "desktop-plugins" / "local-attention-layer" / ".hermes-package.json"
     assert published_js.is_file()
     assert marker.is_file()
 
@@ -643,32 +643,32 @@ def test_desktop_reconcile_and_dashboard_plugin_api(tmp_path, monkeypatch):
     spec.loader.exec_module(mod)
 
     app = FastAPI()
-    app.include_router(mod.router, prefix="/api/plugins/ctx-hop")
+    app.include_router(mod.router, prefix="/api/plugins/local-attention-layer")
     client = TestClient(app)
 
-    r_status = client.get("/api/plugins/ctx-hop/status", params={"session_id": "s1"})
+    r_status = client.get("/api/plugins/local-attention-layer/status", params={"session_id": "s1"})
     assert r_status.status_code == 200
     assert r_status.json()["config"]["mode"] == "dry_run"
 
-    r_mode = client.post("/api/plugins/ctx-hop/mode", json={"session_id": "s1", "mode": "active"})
+    r_mode = client.post("/api/plugins/local-attention-layer/mode", json={"session_id": "s1", "mode": "active"})
     assert r_mode.status_code == 200
     assert r_mode.json()["session"]["effective_mode"] == "active"
 
-    r_slide = client.post("/api/plugins/ctx-hop/slide", json={"session_id": "s1"})
+    r_slide = client.post("/api/plugins/local-attention-layer/slide", json={"session_id": "s1"})
     assert r_slide.status_code == 200
     assert r_slide.json()["session"]["pending_slide"] is True
 
-    r_frames = client.get("/api/plugins/ctx-hop/frames", params={"session_id": "s1"})
+    r_frames = client.get("/api/plugins/local-attention-layer/frames", params={"session_id": "s1"})
     assert r_frames.status_code == 200
     assert isinstance(r_frames.json()["frames"], list)
 
-    r_reset = client.post("/api/plugins/ctx-hop/reset", json={"session_id": "s1"})
+    r_reset = client.post("/api/plugins/local-attention-layer/reset", json={"session_id": "s1"})
     assert r_reset.status_code == 200
     assert r_reset.json()["session"]["pending_slide"] is False
     assert r_reset.json()["session"]["effective_mode"] == "active", "a reset clears the frame, not the mode"
 
     # Reject path traversal in profile query
-    r_bad = client.get("/api/plugins/ctx-hop/status", params={"profile": "../etc"})
+    r_bad = client.get("/api/plugins/local-attention-layer/status", params={"profile": "../etc"})
     assert r_bad.status_code == 400
 
 
@@ -689,17 +689,17 @@ def test_install_sh_against_scratch_hermes_home(tmp_path):
         check=True,
     )
     assert "Installed symlink" in res_install.stdout
-    assert (scratch_home / "profiles" / "hop64" / "plugins" / "ctx-hop").is_symlink()
-    backups = list((scratch_home / "profiles" / "hop64").glob("config.yaml.bak-ctx-hop-*"))
+    assert (scratch_home / "profiles" / "hop64" / "plugins" / "local-attention-layer").is_symlink()
+    backups = list((scratch_home / "profiles" / "hop64").glob("config.yaml.bak-local-attention-layer-*"))
     assert len(backups) == 1
 
     import yaml
 
     cfg = yaml.safe_load((scratch_home / "profiles" / "hop64" / "config.yaml").read_text(encoding="utf-8"))
-    assert cfg["context"]["engine"] == "ctx-hop"
+    assert cfg["context"]["engine"] == "local-attention-layer"
     assert cfg["compression"]["enabled"] is False
-    assert cfg["ctx_hop"]["mode"] == "dry_run"
-    assert "ctx-hop" in cfg["plugins"]["enabled"], "/hop is only registered for an enabled plugin"
+    assert cfg["local_attention_layer"]["mode"] == "dry_run"
+    assert "local-attention-layer" in cfg["plugins"]["enabled"], "/hop is only registered for an enabled plugin"
 
     res_status = subprocess.run(
         ["bash", str(REPO_ROOT / "install.sh"), "--profile", "hop64", "--status"],
@@ -708,7 +708,7 @@ def test_install_sh_against_scratch_hermes_home(tmp_path):
         text=True,
         check=True,
     )
-    assert "context.engine='ctx-hop'" in res_status.stdout
+    assert "context.engine='local-attention-layer'" in res_status.stdout
 
     res_uninst = subprocess.run(
         ["bash", str(REPO_ROOT / "install.sh"), "--profile", "hop64", "--uninstall"],
@@ -718,7 +718,7 @@ def test_install_sh_against_scratch_hermes_home(tmp_path):
         check=True,
     )
     assert "Removed symlink" in res_uninst.stdout
-    assert not (scratch_home / "profiles" / "hop64" / "plugins" / "ctx-hop").exists()
+    assert not (scratch_home / "profiles" / "hop64" / "plugins" / "local-attention-layer").exists()
 
 
 # --------------------------------------------------------------------------- the real turn loop
