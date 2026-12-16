@@ -1,7 +1,7 @@
 manifest_version: 2
 name: local-attention-layer
 version: 0.4.0
-description: "Local Attention Layer: a deterministic sliding attention window for Hermes (ContextEngine, /slide command and Desktop UI)."
+description: "A sliding attention window for Hermes: past a line you set, each request carries the newest messages and a header that points to the rest, which stays verbatim on disk. Nothing is summarized."
 author: Mark Snow Jr (GarageAGI)
 license: MIT
 homepage: https://github.com/Mesh-Node/ctx-hop-plugin
