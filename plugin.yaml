@@ -1,6 +1,6 @@
 manifest_version: 2
 name: local-attention-layer
-version: 0.3.0
+version: 0.3.1
 description: "Local Attention Layer: a deterministic stepped sliding attention window for Hermes (ContextEngine + Desktop UI). Named ctx-hop through 0.2.0."
 author: Mark Snow Jr (GarageAGI)
 license: MIT

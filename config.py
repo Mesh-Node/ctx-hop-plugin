@@ -95,6 +95,9 @@ def _load_yaml_dict(path: Path) -> dict[str, Any]:
         return loaded if isinstance(loaded, dict) else {}
     except Exception:
         pass
+    # Kept on purpose. PyYAML is the public loader; hermes_yaml is the fallback when that
+    # import is missing. Catalog validation warns on this private import. The marketplace
+    # note names the warning instead of dropping config reads on a checkout without PyYAML.
     try:
         import hermes_yaml as hyaml  # type: ignore[import-not-found]
         loaded = hyaml.safe_load(raw)
