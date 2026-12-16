@@ -1,21 +1,18 @@
 // Local Attention Layer, Desktop half — plain ESM, zero build step.
 // Auto-reconciled from <hermes_home>/plugins/local-attention-layer/desktop/plugin.js.
 //
-// The engine runs in the gateway. This half only shows it: a status-bar chip that is always there,
-// and a Slide Window opened on demand from that chip or the command palette. The Slide Window is an
-// on-demand workspace tile (host.openWorkspace) with its own close handler, so closing it closes
-// the tile and nothing else. A docked pane would not work here: Hermes turns a single-pane plugin
-// off when that pane is closed, which also removed the chip and read as the protocol stopping.
+// The engine runs in the gateway. This half shows it and steers it:
+// - a slide meter under the composer (optional): how full the focused chat's window is, and its slides;
+// - the Slide Window, opened on demand as a tab in the side panel (host.openWorkspace with the
+//   tool-panel surface). In the redesigned shell it sits beside Overview, Files and Terminal and
+//   hides when the side panel collapses; closing its tab closes only the tab. Classic opens it as a
+//   tab in the main workspace;
+// - a settings page (Settings → Plugins → Local Attention Layer), palette commands and a shortcut.
+// There is no docked pane: Hermes turns a single-pane plugin off when that pane is closed.
+// SDK names that newer desktops added are read from the namespace, so an older desktop still loads.
 
 import * as sdk from '@hermes/plugin-sdk'
-import {
-  PALETTE_AREA,
-  PANES_AREA,
-  STATUSBAR_AREAS,
-  haptic,
-  host,
-  useValue,
-} from '@hermes/plugin-sdk'
+import { PALETTE_AREA, haptic, host, useValue } from '@hermes/plugin-sdk'
 import { createElement, useCallback, useEffect, useState } from 'react'
 
 // Catalog rule 8: this file imports only '@hermes/plugin-sdk' and 'react'. These two helpers keep the
@@ -29,14 +26,20 @@ function jsx(type, props, key) {
 const jsxs = jsx
 
 const PLUGIN_ID = 'local-attention-layer'
+const PLUGIN_NAME = 'Local Attention Layer'
 const WINDOW_TITLE = 'Slide Window'
-// host.openWorkspace id; the host names the tile's pane `plugin-workspace:<id>`.
+// host.openWorkspace id; the host names the tab's pane `plugin-workspace:<id>`.
 const WINDOW_KEY = PLUGIN_ID
 const WINDOW_PANE_ID = `plugin-workspace:${WINDOW_KEY}`
-// Docked pane for desktops that predate host.openWorkspace; contributed pane ids are `<plugin>:<pane>`.
-const PANE_ID = 'attention'
-const LEGACY_PANE_ID = `${PLUGIN_ID}:${PANE_ID}`
+const TOGGLE_ID = `${PLUGIN_ID}.toggle-window`
+const ICON = 'layers'
 const POLL_MS = 4000
+const UNDERSIDE_AREA = (sdk.COMPOSER_AREAS && sdk.COMPOSER_AREAS.underside) || 'composer.underside'
+const KEYBINDS_AREA = sdk.KEYBINDS_AREA || 'keybinds'
+const SETTINGS_AREA = 'settings.plugins'
+const SETTINGS_DEFAULTS = { meter: true, openAtStart: false }
+// Fixed for the life of the app, so the hook below is called on every render or on none.
+const CAN_WATCH_WINDOW = typeof host.paneVisibility === 'function'
 
 function pickSessionId(storedId, runtimeId) {
   return storedId || runtimeId || ''
@@ -67,6 +70,155 @@ function readUsageNumbers(usage) {
 function formatNum(n) {
   if (!Number.isFinite(n) || n <= 0) return '0'
   return Math.round(n).toLocaleString()
+}
+
+function percent(part, whole) {
+  return whole > 0 ? Math.min(100, Math.round((part / whole) * 100)) : 0
+}
+
+// The chat a palette command acts on: the one in focus.
+function focusedTarget() {
+  const state = host.state || {}
+  const read = store => (store && typeof store.get === 'function' ? store.get() : undefined)
+  return {
+    sessionId: pickSessionId(read(state.focusedStoredSessionId), read(state.focusedSessionId)),
+    profile: read(state.focusedSessionProfile) || read(state.profile) || 'default',
+  }
+}
+
+function needsChat(target) {
+  if (target.sessionId) return false
+  host.notify({ kind: 'info', message: `${PLUGIN_NAME}: open a chat first. A slide applies to one chat.` })
+  return true
+}
+
+async function armSlide(ctx, target) {
+  if (needsChat(target)) return null
+  try {
+    const res = await ctx.rest('/slide', {
+      method: 'POST',
+      body: { profile: target.profile, session_id: target.sessionId },
+    })
+    haptic('tap')
+    const dry = res && res.session && res.session.effective_mode === 'dry_run'
+    host.notify({
+      kind: 'info',
+      message: dry
+        ? `${PLUGIN_NAME}: a dry-run slide is armed for this chat's next call.`
+        : `${PLUGIN_NAME}: this chat slides on its next call.`,
+    })
+    return res
+  } catch (err) {
+    host.notifyError(err, `${PLUGIN_NAME}: could not arm a slide`)
+    return null
+  }
+}
+
+async function switchMode(ctx, target, currentMode) {
+  if (needsChat(target)) return null
+  try {
+    let mode = currentMode
+    if (!mode) {
+      const qs = new URLSearchParams({ profile: target.profile, session_id: target.sessionId })
+      const status = await ctx.rest(`/status?${qs.toString()}`)
+      mode = (status && status.session && status.session.effective_mode) || (status && status.config && status.config.mode) || 'dry_run'
+    }
+    const next = mode === 'dry_run' ? 'active' : 'dry_run'
+    const res = await ctx.rest('/mode', {
+      method: 'POST',
+      body: { profile: target.profile, session_id: target.sessionId, mode: next },
+    })
+    haptic('tap')
+    host.notify({
+      kind: 'info',
+      message: next === 'active'
+        ? `${PLUGIN_NAME}: this chat is active. It slides when it reaches the line.`
+        : `${PLUGIN_NAME}: this chat is in dry run. Its requests go out unchanged.`,
+    })
+    return res
+  } catch (err) {
+    host.notifyError(err, `${PLUGIN_NAME}: could not switch the mode`)
+    return null
+  }
+}
+
+// Plugin preferences, kept in the SDK's per-plugin storage. Without storage (an older desktop) a
+// change still applies until the app restarts.
+function createSettings(ctx) {
+  const storage = ctx.storage && typeof ctx.storage.get === 'function' ? ctx.storage : null
+  const memory = {}
+  const listeners = new Set()
+  const get = key => {
+    if (key in memory) return memory[key]
+    const fallback = SETTINGS_DEFAULTS[key]
+    const value = storage ? storage.get(key, fallback) : fallback
+    return typeof value === 'boolean' ? value : fallback
+  }
+  const set = (key, value) => {
+    memory[key] = Boolean(value)
+    if (storage) storage.set(key, Boolean(value))
+    listeners.forEach(fn => fn(key))
+  }
+  const subscribe = fn => {
+    listeners.add(fn)
+    return () => listeners.delete(fn)
+  }
+  return { get, set, subscribe }
+}
+
+// One Slide Window per plugin load: closed -> open, open but hidden -> fronted, on screen -> closed.
+function createSlideWindow(ctx) {
+  let closeTab = null
+
+  const shown = () => {
+    if (!closeTab) return false
+    if (!CAN_WATCH_WINDOW) return true
+    try {
+      return Boolean(host.paneVisibility(WINDOW_PANE_ID).get())
+    } catch {
+      return true
+    }
+  }
+
+  const open = () => {
+    if (typeof host.openWorkspace !== 'function') {
+      host.notify({ kind: 'warning', message: `Update Hermes Desktop to open the ${WINDOW_TITLE}.` })
+      return
+    }
+    if (closeTab) {
+      if (typeof host.revealPane === 'function') host.revealPane(WINDOW_PANE_ID)
+      return
+    }
+    const Icon = sdk.Codicon
+    try {
+      closeTab = host.openWorkspace(WINDOW_KEY, {
+        title: WINDOW_TITLE,
+        surface: 'tool-panel',
+        minWidth: '20rem',
+        tabLead: Icon ? () => createElement(Icon, { name: ICON, size: '0.8rem' }) : undefined,
+        onClose: () => {
+          closeTab = null
+        },
+        render: () => jsx(SlidePane, { ctx }),
+      })
+    } catch (err) {
+      closeTab = null
+      host.notifyError(err, `Could not open the ${WINDOW_TITLE}`)
+    }
+  }
+
+  const close = () => {
+    const fn = closeTab
+    closeTab = null
+    if (typeof fn === 'function') fn()
+  }
+
+  const toggle = () => {
+    if (shown()) close()
+    else open()
+  }
+
+  return { open, close, toggle }
 }
 
 function SlidePane({ ctx }) {
@@ -125,39 +277,14 @@ function SlidePane({ ctx }) {
   const pct = contextLength > 0 ? Math.min(100, Math.round((peakTokens / contextLength) * 1000) / 10) : 0
   const cursorUid = mode === 'dry_run' ? sessionRow?.shadow_cursor_uid : sessionRow?.cursor_uid
   const slides = mode === 'dry_run' ? (sessionRow?.shadow_slide_count || 0) : (sessionRow?.slide_count || 0)
+  const target = { sessionId, profile }
 
-  const toggleMode = async () => {
-    if (!sessionId || busyAction) return
-    const nextMode = mode === 'dry_run' ? 'active' : 'dry_run'
-    setBusyAction(true)
-    try {
-      await ctx.rest('/mode', {
-        method: 'POST',
-        body: { profile, session_id: sessionId, mode: nextMode },
-      })
-      haptic('tap')
-      host.notify({ kind: 'info', message: `Local Attention Layer: ${sessionId.slice(0, 12)} → ${nextMode}` })
-      await refresh()
-    } catch (err) {
-      host.notifyError(err, 'Failed to switch Local Attention Layer mode')
-    } finally {
-      setBusyAction(false)
-    }
-  }
-
-  const triggerSlide = async () => {
+  const runAction = async action => {
     if (!sessionId || busyAction) return
     setBusyAction(true)
     try {
-      await ctx.rest('/slide', {
-        method: 'POST',
-        body: { profile, session_id: sessionId },
-      })
-      haptic('tap')
-      host.notify({ kind: 'info', message: `Local Attention Layer: armed ${mode === 'dry_run' ? 'shadow ' : ''}slide for next call` })
+      await action()
       await refresh()
-    } catch (err) {
-      host.notifyError(err, 'Failed to arm a Local Attention Layer slide')
     } finally {
       setBusyAction(false)
     }
@@ -174,7 +301,7 @@ function SlidePane({ ctx }) {
           jsxs('div', {
             className: 'flex flex-col',
             children: [
-              jsx('span', { className: 'font-semibold text-sm', children: 'Slide Window' }),
+              jsx('span', { className: 'font-semibold text-sm', children: WINDOW_TITLE }),
               jsx('span', {
                 className: 'text-(--ui-text-tertiary)',
                 children: `profile: ${profile} · gateway: ${gateway}`,
@@ -258,14 +385,14 @@ function SlidePane({ ctx }) {
           jsx('button', {
             type: 'button',
             disabled: !sessionId || busyAction || Boolean(backendError),
-            onClick: () => void toggleMode(),
+            onClick: () => void runAction(() => switchMode(ctx, target, mode)),
             className: 'rounded border border-current/20 px-2.5 py-1 hover:bg-current/10 disabled:opacity-40',
             children: mode === 'dry_run' ? 'Switch to Active' : 'Switch to Dry Run',
           }),
           jsx('button', {
             type: 'button',
             disabled: !sessionId || busyAction || Boolean(backendError),
-            onClick: () => void triggerSlide(),
+            onClick: () => void runAction(() => armSlide(ctx, target)),
             className: 'rounded border border-current/20 px-2.5 py-1 hover:bg-current/10 disabled:opacity-40',
             children: mode === 'dry_run' ? 'Dry-run Slide' : 'Slide Next Call',
           }),
@@ -332,135 +459,205 @@ function SlidePane({ ctx }) {
   })
 }
 
-function SlideStatusChip({ ctx, onOpen }) {
+// Under the composer: this chat's fill and slides. Shown only for a chat the engine has seen.
+function SlideMeter({ ctx, slideWindow }) {
   const runtimeSid = useValue(host.state.focusedSessionId)
   const storedSid = useValue(host.state.focusedStoredSessionId)
   const profile = useFocusedProfile()
   const usage = useValue(host.state.focusedUsage)
+  const windowShown = CAN_WATCH_WINDOW ? useValue(host.paneVisibility(WINDOW_PANE_ID)) : false
   const sessionId = pickSessionId(storedSid, runtimeSid)
-  const [label, setLabel] = useState('Slide --')
+  const [status, setStatus] = useState(null)
 
   useEffect(() => {
-    const live = readUsageNumbers(usage)
-    if (live.contextLength > 0) {
-      const pct = Math.round((live.prompt / live.contextLength) * 100)
-      setLabel(`Slide ${pct}%`)
+    if (!sessionId) {
+      setStatus(null)
+      return undefined
     }
-    if (!sessionId) return
     let active = true
     const qs = new URLSearchParams({ profile, session_id: sessionId })
     ctx
       .rest(`/status?${qs.toString()}`)
       .then(res => {
-        if (!active || !res) return
-        const row = res.session
-        const mode = row?.effective_mode || res.config?.mode || 'dry_run'
-        const tag = mode === 'dry_run' ? 'DRY' : 'ACT'
-        if (row && row.context_length > 0) {
-          const pct = Math.round((row.peak_prompt_tokens / row.context_length) * 100)
-          const slides = mode === 'dry_run' ? row.shadow_slide_count : row.slide_count
-          setLabel(slides > 0 ? `Slide ${pct}% · #${slides} (${tag})` : `Slide ${pct}% (${tag})`)
-        } else {
-          setLabel(`Slide (${tag})`)
-        }
+        if (active) setStatus(res || null)
       })
-      .catch(() => {})
+      .catch(() => {
+        if (active) setStatus(null)
+      })
     return () => {
       active = false
     }
   }, [ctx, profile, sessionId, usage])
 
-  return jsx('button', {
-    type: 'button',
-    title: `Local Attention Layer: open the ${WINDOW_TITLE}`,
-    className: 'px-1.5 text-[0.6875rem] text-(--ui-text-tertiary) hover:text-(--ui-text-primary)',
-    onClick: () => {
-      haptic('tap')
-      onOpen()
-    },
-    children: label,
-  })
+  const row = status && status.session
+  if (!row || !(row.context_length > 0)) return null
+
+  const mode = row.effective_mode || (status.config && status.config.mode) || 'dry_run'
+  const tokens = row.last_prompt_tokens || readUsageNumbers(usage).prompt || 0
+  const pct = percent(tokens, row.context_length)
+  const slides = mode === 'dry_run' ? row.shadow_slide_count || 0 : row.slide_count || 0
+  const parts = [`${pct}%`]
+  if (slides > 0) parts.push(`${slides} ${slides === 1 ? 'slide' : 'slides'}`)
+  if (mode === 'dry_run') parts.push('dry run')
+  const label = parts.join(' · ')
+  const line = row.threshold_tokens > 0 ? ` It slides past ${formatNum(row.threshold_tokens)}.` : ''
+  const tip = `${PLUGIN_NAME}: this chat's last request was ${formatNum(tokens)} of ${formatNum(row.context_length)} tokens (${pct}%).${line} Click to ${windowShown ? 'hide' : 'show'} the ${WINDOW_TITLE}.`
+
+  const Icon = sdk.Codicon
+  const Button = sdk.Button
+  const Tip = sdk.Tip
+  const content = [
+    Icon ? jsx(Icon, { name: ICON, size: '0.75rem' }, 'icon') : null,
+    jsx('span', { children: label }, 'label'),
+  ]
+  const onClick = () => {
+    haptic('tap')
+    slideWindow.toggle()
+  }
+  const className = 'gap-1 px-1.5 text-[0.6875rem] text-(--ui-text-tertiary) hover:text-(--ui-text-primary)'
+  const button = Button
+    ? jsx(Button, { type: 'button', variant: 'ghost', size: 'xs', 'aria-label': tip, 'aria-pressed': windowShown, className, onClick, children: content })
+    : jsx('button', { type: 'button', title: tip, 'aria-pressed': windowShown, className: `inline-flex items-center ${className}`, onClick, children: content })
+  return Tip ? jsx(Tip, { label: tip, children: button }) : button
 }
 
-// One Slide Window per plugin load. A second open re-fronts the tile instead of stacking another one.
-function createSlideWindow(ctx) {
-  let closeTile = null
-  const usesWorkspace = typeof host.openWorkspace === 'function'
+function SettingsPage({ settings }) {
+  const [meter, setMeter] = useState(() => settings.get('meter'))
+  const [openAtStart, setOpenAtStart] = useState(() => settings.get('openAtStart'))
+  const Toggle = sdk.ToggleRow
 
-  const reveal = paneId => {
-    if (typeof host.revealPane === 'function') host.revealPane(paneId)
+  const rowFor = (key, label, description, checked, setLocal) => {
+    const onChange = on => {
+      setLocal(on)
+      settings.set(key, on)
+    }
+    if (Toggle) return jsx(Toggle, { id: `${PLUGIN_ID}-${key}`, label, description, checked, onChange }, key)
+    return jsxs(
+      'label',
+      {
+        className: 'flex items-start gap-2 py-2',
+        children: [
+          jsx('input', { type: 'checkbox', checked, onChange: event => onChange(event.target.checked) }),
+          jsxs('span', { children: [jsx('span', { children: label }), jsx('span', { className: 'block text-(--ui-text-tertiary)', children: description })] }),
+        ],
+      },
+      key,
+    )
   }
 
-  const open = () => {
-    if (!usesWorkspace) {
-      reveal(LEGACY_PANE_ID)
-      return
-    }
-    if (closeTile) {
-      reveal(WINDOW_PANE_ID)
-      return
-    }
-    const Icon = sdk.Codicon
-    try {
-      closeTile = host.openWorkspace(WINDOW_KEY, {
-        title: WINDOW_TITLE,
-        surface: 'tool-panel',
-        minWidth: '20rem',
-        tabLead: Icon ? () => createElement(Icon, { name: 'pulse', size: '0.8rem' }) : undefined,
-        onClose: () => {
-          closeTile = null
-        },
-        render: () => jsx(SlidePane, { ctx }),
-      })
-    } catch (err) {
-      closeTile = null
-      host.notifyError(err, `Could not open the ${WINDOW_TITLE}`)
-    }
-  }
-
-  const dispose = () => {
-    const close = closeTile
-    closeTile = null
-    if (typeof close === 'function') close()
-  }
-
-  return { open, dispose, usesWorkspace }
+  return jsxs('div', {
+    className: 'flex flex-col',
+    children: [
+      rowFor(
+        'meter',
+        'Slide meter under the composer',
+        "Shows how full this chat's context window is and how many slides it has taken. Click it to show or hide the Slide Window.",
+        meter,
+        setMeter,
+      ),
+      rowFor(
+        'openAtStart',
+        'Open the Slide Window when Hermes starts',
+        'Adds the Slide Window to the side panel at launch. It also opens from the meter, the command palette or its shortcut, which you can change under Keybinds.',
+        openAtStart,
+        setOpenAtStart,
+      ),
+    ],
+  })
 }
 
 export default {
   id: PLUGIN_ID,
-  name: 'Local Attention Layer',
+  name: PLUGIN_NAME,
   defaultEnabled: true,
   register(ctx) {
+    const settings = createSettings(ctx)
     const slideWindow = createSlideWindow(ctx)
-    const contributions = [
+    let disposed = false
+
+    ctx.registerMany([
       {
-        id: 'status-chip',
-        area: STATUSBAR_AREAS.right,
-        order: 125,
-        render: () => jsx(SlideStatusChip, { ctx, onOpen: slideWindow.open }),
-      },
-      {
-        id: 'palette-open',
+        id: 'palette-toggle-window',
         area: PALETTE_AREA,
         data: {
-          id: `${PLUGIN_ID}.open`,
-          label: `Local Attention Layer: Open ${WINDOW_TITLE}`,
-          keywords: ['slide', 'attention', 'context', 'window', 'frame'],
-          run: slideWindow.open,
+          id: TOGGLE_ID,
+          label: `${PLUGIN_NAME}: Toggle ${WINDOW_TITLE}`,
+          keywords: ['slide', 'attention', 'context', 'window', 'frame', 'side panel'],
+          run: slideWindow.toggle,
         },
       },
-    ]
-    if (!slideWindow.usesWorkspace) {
-      contributions.unshift({
-        id: PANE_ID,
-        area: PANES_AREA,
-        title: WINDOW_TITLE,
-        data: { placement: 'right', width: '320px', collapsible: true },
-        render: () => jsx(SlidePane, { ctx }),
+      {
+        id: 'palette-slide-now',
+        area: PALETTE_AREA,
+        data: {
+          id: `${PLUGIN_ID}.slide-now`,
+          label: `${PLUGIN_NAME}: Slide this chat on its next call`,
+          keywords: ['slide', 'now', 'cut', 'attention', 'context'],
+          run: () => void armSlide(ctx, focusedTarget()),
+        },
+      },
+      {
+        id: 'palette-switch-mode',
+        area: PALETTE_AREA,
+        data: {
+          id: `${PLUGIN_ID}.switch-mode`,
+          label: `${PLUGIN_NAME}: Switch this chat between active and dry run`,
+          keywords: ['slide', 'mode', 'active', 'dry run', 'attention'],
+          run: () => void switchMode(ctx, focusedTarget()),
+        },
+      },
+      {
+        id: 'keybind-toggle-window',
+        area: KEYBINDS_AREA,
+        data: {
+          id: TOGGLE_ID,
+          label: `Toggle ${WINDOW_TITLE}`,
+          defaults: ['mod+alt+l'],
+          run: slideWindow.toggle,
+        },
+      },
+    ])
+
+    // The meter follows its switch on the settings page.
+    let disposeMeter = null
+    const syncMeter = () => {
+      const want = settings.get('meter')
+      if (want && !disposeMeter) {
+        disposeMeter = ctx.register({
+          id: 'slide-meter',
+          area: UNDERSIDE_AREA,
+          render: () => jsx(SlideMeter, { ctx, slideWindow }),
+        })
+      } else if (!want && disposeMeter) {
+        const dispose = disposeMeter
+        disposeMeter = null
+        if (typeof dispose === 'function') dispose()
+      }
+    }
+    syncMeter()
+    const stopSettings = settings.subscribe(key => {
+      if (key === 'meter') syncMeter()
+    })
+
+    const page = { id: 'settings', title: PLUGIN_NAME, icon: ICON, render: () => jsx(SettingsPage, { settings }) }
+    if (typeof ctx.registerSettingsPage === 'function') {
+      ctx.registerSettingsPage(page)
+    } else {
+      ctx.register({ id: page.id, area: SETTINGS_AREA, title: page.title, render: page.render, data: { icon: page.icon } })
+    }
+
+    if (settings.get('openAtStart')) {
+      setTimeout(() => {
+        if (!disposed) slideWindow.open()
+      }, 0)
+    }
+
+    if (typeof ctx.onDispose === 'function') {
+      ctx.onDispose(() => {
+        disposed = true
+        stopSettings()
+        slideWindow.close()
       })
     }
-    ctx.registerMany(contributions)
-    if (typeof ctx.onDispose === 'function') ctx.onDispose(slideWindow.dispose)
   },
 }

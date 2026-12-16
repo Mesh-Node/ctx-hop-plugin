@@ -2,7 +2,7 @@
 
 Signed GarageAGI.
 
-A sliding attention window for Hermes 1.0.0 and later, packaged as one plugin: a `ContextEngine`, the `/slide` slash command, a dashboard API (`dashboard/plugin_api.py`) and a Desktop status chip with a Slide Window (`desktop/plugin.js`). It uses documented plugin hooks only, so `hermes update` leaves it in place.
+A sliding attention window for Hermes 1.0.0 and later, packaged as one plugin: a `ContextEngine`, the `/slide` slash command, a dashboard API (`dashboard/plugin_api.py`) and a Desktop half with a slide meter, a Slide Window in the side panel and a settings page (`desktop/plugin.js`). It uses documented plugin hooks only, so `hermes update` leaves it in place.
 
 The transcript on disk is the memory. The request Hermes sends is the attention frame. This plugin never rewrites the transcript; it chooses which stored rows each request carries.
 
@@ -107,11 +107,14 @@ In `align`, `mapped` should equal `request_rows` minus any prefill rows, and `un
 
 ## In the Desktop app
 
-The engine runs in the gateway, so the Desktop app is only a view of it. The status-bar chip reads `Slide <fill>%` for the focused chat, with the slide count and `ACT` or `DRY` once the engine has seen the session. Click the chip, or run **Local Attention Layer: Open Slide Window** from the command palette, to open the Slide Window: fill against the window, the cut line, the cursor, the recent frame log, and buttons to switch the chat's mode or arm one slide for the next call.
+The engine runs in the gateway; the Desktop app shows it and steers it.
 
-Closing the Slide Window closes that tile only. The chip stays, and the engine keeps framing requests. A Desktop app without `host.openWorkspace` gets the Slide Window as a docked pane instead; there, closing the pane turns off the plugin's Desktop half, and Capabilities → Plugins turns it back on.
+- **Slide meter.** Under the composer, a small meter reads the focused chat's fill, for example `39% · 2 slides`, with `dry run` added while the chat is in dry run. It appears once the engine has seen the chat. Click it to show or hide the Slide Window.
+- **Slide Window.** A tab in the side panel, beside Overview, Files and Terminal; in the classic layout, a tab in the main workspace. It shows the fill against the window and the slide line, the cursor, the recent frame log, and buttons to switch the chat's mode or arm one slide for its next call. It hides when the side panel collapses. Closing its tab closes only the tab: the meter, the commands and the engine stay.
+- **Commands.** The command palette has *Toggle Slide Window*, *Slide this chat on its next call* and *Switch this chat between active and dry run*. ⌘⌥L (Ctrl+Alt+L) toggles the Slide Window; change it under Keybinds.
+- **Settings.** Settings → Plugins → Local Attention Layer turns the meter off or on and can open the Slide Window when Hermes starts. These two preferences are kept in the app's local storage. Its Agent settings page holds the engine's settings (mode, slide line, overlap budget).
 
-After installing a new version, use Rescan in Capabilities → Plugins, or restart the app, so the app copies the new `desktop/` half.
+After installing a new version, use Rescan on the Plugins page, or restart the app, so the app copies the new `desktop/` half.
 
 ## Installing on another node
 

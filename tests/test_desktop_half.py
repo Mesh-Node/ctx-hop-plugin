@@ -1,9 +1,16 @@
 """The Desktop half, run in Node against a stand-in for '@hermes/plugin-sdk' and 'react'.
 
-Hermes turns a single-pane plugin off when that pane is closed. The Slide Window is therefore an
-on-demand workspace tile with its own close handler, and closing it must leave the status chip and
-the plugin in place. These tests also hold the components to a fixed hook count, because React
-fails a component whose hooks change in number between renders.
+What the person sees, and what must hold:
+
+* No docked pane and no status-bar chip. Hermes turns a single-pane plugin off when that pane is
+  closed, and the redesigned shell has no status bar.
+* The Slide Window opens on demand as a tab in the side panel (host.openWorkspace, tool-panel
+  surface). Toggling it fronts a hidden tab, closes a visible one, and opens it again after its tab
+  was closed. Closing the tab leaves every other part of the plugin in place.
+* A slide meter under the composer, a palette command per action, a rebindable shortcut, and a
+  settings page whose switches turn the meter off and on and open the window at startup.
+* Every component calls the same hooks on every render: React fails a component whose hook count
+  changes between renders.
 """
 
 from __future__ import annotations
@@ -22,12 +29,17 @@ NODE = shutil.which("node")
 
 SDK_STUB = r"""
 export const PALETTE_AREA = 'palette'
-export const PANES_AREA = 'panes'
-export const STATUSBAR_AREAS = { left: 'statusbar.left', right: 'statusbar.right' }
+export const KEYBINDS_AREA = 'keybinds'
+export const COMPOSER_AREAS = { top: 'composer.top', underside: 'composer.underside' }
 export const haptic = () => {}
 export function Codicon() { return null }
+export function Button() { return null }
+export function Tip() { return null }
+export function ToggleRow() { return null }
 const atom = value => ({ value, get() { return this.value } })
-export const calls = { useValue: 0, opened: [], revealed: [], closed: 0, errors: [] }
+// The Slide Window's on-screen state, as host.paneVisibility reports it.
+export const visibility = atom(false)
+export const calls = { useValue: 0, opened: [], revealed: [], closed: 0, errors: [], notices: [], visibilityIds: [], nextStates: [] }
 export const host = {
   state: {
     focusedSessionId: atom('local-test'),
@@ -37,15 +49,17 @@ export const host = {
     focusedUsage: atom({ prompt_tokens: 1000, context_length: 10000 }),
     gateway: atom('ready'),
   },
-  notify: () => {},
+  notify: n => calls.notices.push(n),
   notifyError: (err, message) => calls.errors.push(message),
   revealPane: id => calls.revealed.push(id),
+  paneVisibility: id => { calls.visibilityIds.push(id); return visibility },
   openWorkspace: (id, options) => {
     let open = true
     const close = () => {
       if (!open) return
       open = false
       calls.closed += 1
+      visibility.value = false
       options.onClose?.()
     }
     calls.opened.push({ id, options, close })
@@ -59,10 +73,15 @@ export function useValue(store) {
 """
 
 REACT_STUB = r"""
+import { calls } from '@hermes/plugin-sdk'
 export function createElement(type, props, ...children) {
   return { type, props: { ...(props || {}), children: children.length <= 1 ? children[0] : children } }
 }
-export function useState(initial) { return [typeof initial === 'function' ? initial() : initial, () => {}] }
+// A test can queue the next useState values to render a component in a given state.
+export function useState(initial) {
+  const value = calls.nextStates.length ? calls.nextStates.shift() : (typeof initial === 'function' ? initial() : initial)
+  return [value, () => {}]
+}
 export function useEffect() {}
 export function useCallback(fn) { return fn }
 export default { createElement, useState, useEffect, useCallback }
@@ -70,74 +89,178 @@ export default { createElement, useState, useEffect, useCallback }
 
 RUNNER = r"""
 import assert from 'node:assert/strict'
-import { calls, host } from '@hermes/plugin-sdk'
+import { calls, host, visibility } from '@hermes/plugin-sdk'
 
 const plugin = (await import('./plugin.js')).default
+const PANE = 'plugin-workspace:local-attention-layer'
 
-function makeCtx() {
-  return {
+function makeCtx(stored = {}) {
+  const ctx = {
     registered: [],
+    settingsPages: [],
     disposers: [],
-    registerMany(items) { this.registered.push(...items) },
+    store: new Map(Object.entries(stored)),
+    storage: {
+      get: (key, fallback) => (ctx.store.has(key) ? ctx.store.get(key) : fallback),
+      set: (key, value) => ctx.store.set(key, value),
+      remove: key => ctx.store.delete(key),
+    },
+    register(c) {
+      this.registered.push(c)
+      let live = true
+      return () => {
+        if (!live) return
+        live = false
+        this.registered.splice(this.registered.indexOf(c), 1)
+      }
+    },
+    registerMany(items) {
+      const disposers = items.map(c => this.register(c))
+      return () => disposers.forEach(fn => fn())
+    },
+    registerSettingsPage(page) { this.settingsPages.push(page); return () => {} },
     onDispose(fn) { this.disposers.push(fn) },
     onEvent() { return () => {} },
     rest: async () => ({}),
   }
+  return ctx
 }
-const hooksUsedBy = render => { const before = calls.useValue; render(); return calls.useValue - before }
+const inArea = (ctx, area) => ctx.registered.filter(c => c.area === area)
+const render = element => element.type(element.props)
+const hooksUsedBy = fn => { const before = calls.useValue; fn(); return calls.useValue - before }
+const tick = () => new Promise(resolve => setTimeout(resolve, 0))
 
-// A desktop with host.openWorkspace: no docked pane, so Close can never turn the plugin off.
+// ---- what registers --------------------------------------------------------------------------
 const ctx = makeCtx()
 plugin.register(ctx)
-assert.equal(ctx.registered.filter(c => c.area === 'panes').length, 0, 'no docked pane')
-const chip = ctx.registered.find(c => c.area === 'statusbar.right')
-const palette = ctx.registered.find(c => c.area === 'palette')
-assert.ok(chip, 'status chip registered')
-assert.equal(palette?.data?.id, 'local-attention-layer.open')
+assert.equal(inArea(ctx, 'panes').length, 0, 'no docked pane: closing it would turn the plugin off')
+assert.equal(ctx.registered.filter(c => String(c.area).startsWith('statusBar')).length, 0, 'no status-bar chip')
+assert.equal(inArea(ctx, 'composer.underside').length, 1, 'the slide meter is on by default')
+const palette = Object.fromEntries(inArea(ctx, 'palette').map(c => [c.data.id, c.data]))
+assert.deepEqual(Object.keys(palette).sort(), [
+  'local-attention-layer.slide-now', 'local-attention-layer.switch-mode', 'local-attention-layer.toggle-window'])
+const keybinds = inArea(ctx, 'keybinds')
+assert.equal(keybinds.length, 1)
+assert.deepEqual(keybinds[0].data.defaults, ['mod+alt+l'])
+assert.equal(keybinds[0].data.id, 'local-attention-layer.toggle-window')
+assert.equal(ctx.settingsPages.length, 1)
+assert.equal(ctx.settingsPages[0].title, 'Local Attention Layer')
+assert.equal(calls.opened.length, 0, 'the Slide Window does not open by itself')
 
-palette.data.run()
-assert.equal(calls.opened.length, 1, 'palette opens the Slide Window')
+// ---- the Slide Window toggle -----------------------------------------------------------------
+const toggle = palette['local-attention-layer.toggle-window'].run
+toggle()
+assert.equal(calls.opened.length, 1, 'closed -> opens')
 const first = calls.opened[0]
 assert.equal(first.id, 'local-attention-layer')
 assert.equal(first.options.title, 'Slide Window')
-assert.equal(first.options.surface, 'tool-panel')
+assert.equal(first.options.surface, 'tool-panel', 'a tab in the side panel, not a column of its own')
+assert.equal(typeof first.options.tabLead, 'function')
 assert.equal(typeof first.options.render, 'function')
 assert.equal(typeof first.options.onClose, 'function')
 
-palette.data.run()
-assert.equal(calls.opened.length, 1, 'a second open re-fronts the tile')
-assert.deepEqual(calls.revealed, ['plugin-workspace:local-attention-layer'])
+visibility.value = false  // open, but the side panel is collapsed or another tab is in front
+toggle()
+assert.equal(calls.opened.length, 1, 'a hidden window is fronted, not opened twice')
+assert.deepEqual(calls.revealed, [PANE])
 
-first.close()  // the person closes the tile; the host runs its closer
-assert.equal(calls.closed, 1)
-const chipElement = chip.render()
-chipElement.type(chipElement.props).props.onClick()
-assert.equal(calls.opened.length, 2, 'the chip reopens the Slide Window after a close')
-assert.ok(ctx.registered.includes(chip), 'the chip survives the close')
+visibility.value = true   // open and on screen
+toggle()
+assert.equal(calls.closed, 1, 'a visible window closes')
+toggle()
+assert.equal(calls.opened.length, 2, 'and opens again')
 
-host.state.focusedSessionProfile.value = 'default'
-const chipWithProfile = hooksUsedBy(() => chipElement.type(chipElement.props))
-host.state.focusedSessionProfile.value = ''
-const chipWithout = hooksUsedBy(() => chipElement.type(chipElement.props))
-assert.equal(chipWithProfile, chipWithout, 'chip hook count does not depend on the focused profile')
+visibility.value = true
+calls.opened[1].close()   // the person closes the tab
+assert.equal(calls.closed, 2)
+assert.equal(inArea(ctx, 'composer.underside').length, 1, 'closing the tab leaves the meter')
+assert.equal(inArea(ctx, 'palette').length, 3, 'and the commands')
+keybinds[0].data.run()
+assert.equal(calls.opened.length, 3, 'the shortcut opens it again')
 
-const paneElement = calls.opened[1].options.render()
+// ---- the meter -------------------------------------------------------------------------------
+const meterElement = inArea(ctx, 'composer.underside')[0].render()
+calls.nextStates.push(null)
+assert.equal(render(meterElement), null, 'no meter for a chat the engine has not seen')
+const status = { session: { effective_mode: 'active', context_length: 1_000_000, last_prompt_tokens: 393_706,
+  peak_prompt_tokens: 393_706, threshold_tokens: 800_000, slide_count: 2, shadow_slide_count: 0 }, config: { mode: 'active' } }
+calls.nextStates.push(status)
+const meter = render(meterElement)
+assert.ok(meter, 'the meter shows for a chat the engine has seen')
+const meterText = JSON.stringify(meter)
+assert.ok(meterText.includes('39%'), meterText)
+assert.ok(meterText.includes('2 slides'), meterText)
+const findClick = node => {
+  if (!node || typeof node !== 'object') return null
+  if (node.props && typeof node.props.onClick === 'function') return node.props.onClick
+  const kids = node.props ? [].concat(node.props.children ?? []) : []
+  for (const kid of kids) { const hit = findClick(kid); if (hit) return hit }
+  return null
+}
+visibility.value = true
+findClick(meter)()
+assert.equal(calls.closed, 3, 'clicking the meter toggles the window')
+
+const meterHooks = () => { calls.nextStates.push(status); render(meterElement) }
 host.state.focusedSessionProfile.value = 'work'
-const paneWithProfile = hooksUsedBy(() => paneElement.type(paneElement.props))
-host.state.focusedSessionProfile.value = null
-const paneWithout = hooksUsedBy(() => paneElement.type(paneElement.props))
-assert.equal(paneWithProfile, paneWithout, 'Slide Window hook count does not depend on the focused profile')
+const withProfile = hooksUsedBy(meterHooks)
+host.state.focusedSessionProfile.value = ''
+const withoutProfile = hooksUsedBy(meterHooks)
+assert.equal(withProfile, withoutProfile, 'meter hook count does not depend on the focused profile')
 
-ctx.disposers.forEach(fn => fn())  // plugin unload closes the open tile
-assert.equal(calls.closed, 2, 'unloading the plugin closes its tile')
+// ---- the Slide Window content ----------------------------------------------------------------
+toggle()
+const paneElement = calls.opened.at(-1).options.render()
+host.state.focusedSessionProfile.value = 'work'
+const paneWith = hooksUsedBy(() => render(paneElement))
+host.state.focusedSessionProfile.value = null
+const paneWithout = hooksUsedBy(() => render(paneElement))
+assert.equal(paneWith, paneWithout, 'Slide Window hook count does not depend on the focused profile')
+host.state.focusedSessionProfile.value = 'default'
+
+// ---- settings --------------------------------------------------------------------------------
+const settingsTree = render(ctx.settingsPages[0].render())
+const rows = []
+const collect = node => {
+  if (!node || typeof node !== 'object') return
+  if (node.props && typeof node.props.onChange === 'function' && typeof node.props.label === 'string') rows.push(node.props)
+  for (const kid of [].concat(node.props?.children ?? [])) collect(kid)
+}
+collect(settingsTree)
+const row = label => rows.find(r => r.label === label)
+assert.ok(row('Slide meter under the composer'), JSON.stringify(rows.map(r => r.label)))
+assert.ok(row('Open the Slide Window when Hermes starts'))
+assert.equal(row('Slide meter under the composer').checked, true)
+row('Slide meter under the composer').onChange(false)
+assert.equal(inArea(ctx, 'composer.underside').length, 0, 'switching the meter off removes it')
+assert.equal(ctx.store.get('meter'), false, 'and remembers it')
+row('Slide meter under the composer').onChange(true)
+assert.equal(inArea(ctx, 'composer.underside').length, 1, 'switching it on brings it back')
+
+const quiet = makeCtx({ meter: false })
+plugin.register(quiet)
+assert.equal(inArea(quiet, 'composer.underside').length, 0, 'a stored "off" is honoured at load')
+
+const opensBefore = calls.opened.length
+const eager = makeCtx({ openAtStart: true })
+plugin.register(eager)
+await tick()
+assert.equal(calls.opened.length, opensBefore + 1, 'open at startup opens the window once')
+
+// ---- unload ----------------------------------------------------------------------------------
+const closedBefore = calls.closed
+ctx.disposers.forEach(fn => fn())
+assert.equal(calls.closed, closedBefore + 1, 'unloading the plugin closes its open tab')
 assert.deepEqual(calls.errors, [])
 
-// A desktop without host.openWorkspace keeps the docked pane.
+// ---- a desktop without host.openWorkspace ----------------------------------------------------
 const openWorkspace = host.openWorkspace
 delete host.openWorkspace
-const legacy = makeCtx()
-plugin.register(legacy)
-assert.ok(legacy.registered.some(c => c.area === 'panes' && c.id === 'attention'), 'docked pane fallback')
+const old = makeCtx()
+plugin.register(old)
+assert.equal(inArea(old, 'panes').length, 0, 'never a docked pane')
+inArea(old, 'palette').find(c => c.data.id.endsWith('.toggle-window')).data.run()
+assert.ok(calls.notices.some(n => n.kind === 'warning'), 'it asks for a newer Desktop instead')
 host.openWorkspace = openWorkspace
 
 console.log('OK')
@@ -158,7 +281,7 @@ def _harness(tmp_path: Path, plugin_js: Path) -> Path:
 
 
 @pytest.mark.skipif(NODE is None, reason="node is not installed")
-def test_the_slide_window_opens_on_demand_and_closing_it_keeps_the_plugin(tmp_path):
+def test_the_slide_window_is_a_side_panel_tab_with_a_meter_a_shortcut_and_settings(tmp_path):
     root = _harness(tmp_path, PLUGIN_JS)
     proc = subprocess.run([NODE, "runner.mjs"], cwd=root, capture_output=True, text=True, timeout=60)
     assert proc.returncode == 0, proc.stdout + proc.stderr
