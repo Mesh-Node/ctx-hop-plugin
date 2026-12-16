@@ -18,6 +18,7 @@ from .config import (
     profile_name_from_home,
     resolve_hermes_home,
 )
+from .legacy import migrate_stored_header
 
 # Fields that exist once for the live frame and once, prefixed ``shadow_``, for the dry-run frame.
 SIDE_FIELDS = (
@@ -132,6 +133,9 @@ def _row_to_state(row: sqlite3.Row) -> SessionCursorState:
             value = int(value or 0)
         elif name == "updated_at":
             value = float(value or 0.0)
+        elif name in ("header_text", "shadow_header_text"):
+            # A header stored by 0.3.x is read in today's wording, so every reader replays the same bytes.
+            value = migrate_stored_header(value)
         values[name] = value
     return SessionCursorState(**values)
 
@@ -148,7 +152,7 @@ def _state_to_params(state: SessionCursorState) -> tuple[Any, ...]:
     return tuple(out)
 
 
-class HopStateStore:
+class SlideStateStore:
     """Thread- and process-safe SQLite store: ``state.sqlite3`` in the plugin's data folder (``data_dir_for``)."""
 
     def __init__(self, hermes_home: Optional[Path | str] = None):

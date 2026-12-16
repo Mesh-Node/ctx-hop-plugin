@@ -1,6 +1,6 @@
 """The manifest's ``provides_tools`` against what ``register()`` registers.
 
-The catalog checks that a declared tool is one ``register()`` registers. ``hop_fetch`` reaches the model
+The catalog checks that a declared tool is one ``register()`` registers. ``slide_fetch`` reaches the model
 through the engine's ``get_tool_schemas()``; it is also registered through ``ctx.register_tool`` so the
 declaration is true for a plugin context as well. An agent still routes the call to its own engine, which
 holds the session.
@@ -13,8 +13,8 @@ from pathlib import Path
 
 import yaml
 
-import ctx_hop_plugin
-from ctx_hop_plugin.engine import _HOP_FETCH_TOOL_SCHEMA
+import local_attention_layer
+from local_attention_layer.engine import _SLIDE_FETCH_TOOL_SCHEMA
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -38,22 +38,22 @@ class _RecordingContext:
 def test_register_registers_every_tool_the_manifest_declares():
     manifest = yaml.safe_load((REPO_ROOT / "plugin.yaml").read_text(encoding="utf-8"))
     ctx = _RecordingContext()
-    engine = ctx_hop_plugin.register(ctx)
+    engine = local_attention_layer.register(ctx)
 
-    assert sorted(ctx.tools) == sorted(manifest["provides_tools"]) == ["hop_fetch"]
-    tool = ctx.tools["hop_fetch"]
+    assert sorted(ctx.tools) == sorted(manifest["provides_tools"]) == ["slide_fetch"]
+    tool = ctx.tools["slide_fetch"]
     assert tool["toolset"] == "context_engine"
-    assert tool["schema"] is _HOP_FETCH_TOOL_SCHEMA, "the same schema the engine offers the model"
+    assert tool["schema"] is _SLIDE_FETCH_TOOL_SCHEMA, "the same schema the engine offers the model"
     assert engine.get_tool_schemas() == [tool["schema"]]
-    assert ctx.engines == [engine] and ctx.commands == ["hop"]
+    assert ctx.engines == [engine] and ctx.commands == ["slide"]
 
 
 def test_the_registered_handler_answers_with_an_error_when_no_session_is_bound(tmp_path, monkeypatch):
-    # The handler logs each call to <home>/ctx-hop/frames.jsonl; keep it out of the real home.
+    # The handler logs each call to the plugin's frames.jsonl under the home; keep it out of the real one.
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     ctx = _RecordingContext()
-    ctx_hop_plugin.register(ctx)
-    handler = ctx.tools["hop_fetch"]["handler"]
+    local_attention_layer.register(ctx)
+    handler = ctx.tools["slide_fetch"]["handler"]
 
     no_session = json.loads(handler({"message_uid": "a" * 32}))
     assert no_session == {"success": False, "error": "session_id is required"}
@@ -70,4 +70,4 @@ def test_a_context_without_register_tool_still_gets_the_engine():
             self.engine = engine
 
     ctx = _EngineOnly()
-    assert ctx_hop_plugin.register(ctx) is ctx.engine
+    assert local_attention_layer.register(ctx) is ctx.engine

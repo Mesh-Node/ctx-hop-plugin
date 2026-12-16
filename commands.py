@@ -1,13 +1,14 @@
-"""Slash command handler (``/hop``) for inspecting and controlling the local-attention-layer engine."""
+"""The ``/slide`` slash command: inspect and steer the Local Attention Layer for one session."""
 
 from __future__ import annotations
 
 from pathlib import Path
 from typing import Any, Optional
 
-from .config import PLUGIN_NAME, data_dir_for, load_hop_config, profile_name_from_home, resolve_hermes_home
+from .config import PLUGIN_NAME, data_dir_for, load_slide_config, profile_name_from_home, resolve_hermes_home
 from .metrics import threshold_tokens_for
-from .state import HopStateStore
+from .protocol import COMMAND_USAGE
+from .state import SlideStateStore
 
 
 def _profile_homes(home: Path) -> list[Path]:
@@ -22,7 +23,7 @@ def _profile_homes(home: Path) -> list[Path]:
 
 def _resolve_store_for_command(
     hermes_home: Optional[Path | str] = None, session_id: str = ""
-) -> tuple[HopStateStore, Path]:
+) -> tuple[SlideStateStore, Path]:
     """The store that holds this session's frame.
 
     A slash command can reach a handler without the chat's profile bound (one gateway serves every
@@ -32,19 +33,19 @@ def _resolve_store_for_command(
     home = resolve_hermes_home(hermes_home)
     if session_id and not hermes_home:
         try:
-            if HopStateStore(home).get(session_id) is None:
+            if SlideStateStore(home).get(session_id) is None:
                 for other in _profile_homes(home):
                     if other == home or not (data_dir_for(other) / "state.sqlite3").is_file():
                         continue
-                    if HopStateStore(other).get(session_id) is not None:
+                    if SlideStateStore(other).get(session_id) is not None:
                         home = other
                         break
         except Exception:
             pass
-    return HopStateStore(home), home
+    return SlideStateStore(home), home
 
 
-def handle_hop_command(
+def handle_slide_command(
     raw_args: str = "",
     *,
     session_id: Optional[str] = None,
@@ -53,11 +54,11 @@ def handle_hop_command(
     hermes_home: Optional[Path | str] = None,
     **kwargs: Any,
 ) -> str:
-    """Handle ``/hop [status|dry-run|active|slide|reset]`` across Desktop, Gateway, and CLI."""
+    """Handle ``/slide [status|now|active|dry-run|reset]`` across Desktop, Gateway, and CLI."""
     del session_key, platform, kwargs
     sid = (session_id or "").strip()
     store, home = _resolve_store_for_command(hermes_home, sid)
-    cfg = load_hop_config(home)
+    cfg = load_slide_config(home)
     tokens = [part.strip().lower() for part in (raw_args or "").split() if part.strip()]
     sub = tokens[0] if tokens else "status"
 
@@ -102,7 +103,7 @@ def handle_hop_command(
         state = store.set_mode_override(sid, "active")
         return f"{PLUGIN_NAME}: session {state.session_id} switched to active (sliding attention window armed at >80%)."
 
-    if sub in {"slide", "now"}:
+    if sub == "now":
         state = store.get_or_create(sid, profile=profile_name_from_home(home))
         mode = state.mode_override or cfg.mode
         is_shadow = mode == "dry_run"
@@ -114,4 +115,4 @@ def handle_hop_command(
         store.reset_session(sid)
         return f"{PLUGIN_NAME}: cleared cursor and peak counters for session {sid}."
 
-    return "Usage: /hop [status|dry-run|active|slide|reset]"
+    return f"Usage: {COMMAND_USAGE}"

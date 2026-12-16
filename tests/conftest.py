@@ -27,15 +27,15 @@ HERMES_ROOT = Path(os.environ.get("HERMES_AGENT_ROOT") or (Path.home() / ".herme
 if str(HERMES_ROOT) not in sys.path:
     sys.path.insert(0, str(HERMES_ROOT))
 
-if "ctx_hop_plugin" not in sys.modules:
+if "local_attention_layer" not in sys.modules:
     spec = importlib.util.spec_from_file_location(
-        "ctx_hop_plugin",
+        "local_attention_layer",
         REPO_ROOT / "__init__.py",
         submodule_search_locations=[str(REPO_ROOT)],
     )
     assert spec is not None and spec.loader is not None
     pkg = importlib.util.module_from_spec(spec)
-    sys.modules["ctx_hop_plugin"] = pkg
+    sys.modules["local_attention_layer"] = pkg
     spec.loader.exec_module(pkg)
 
 
@@ -52,7 +52,7 @@ class Kit:
         self.tmp_path = tmp_path
         self.monkeypatch = monkeypatch
         self.home = tmp_path / "home"
-        self.log = logging.getLogger("ctx-hop-test")
+        self.log = logging.getLogger("local-attention-layer-test")
         self._next = 0
 
     uid = staticmethod(uid)
@@ -96,17 +96,17 @@ class Kit:
 
     # ---- engines ----------------------------------------------------------------------------------
 
-    def write_config(self, mode: str = "active", **ctx_hop: Any) -> None:
+    def write_config(self, mode: str = "active", **settings: Any) -> None:
         (self.home / "plugins").mkdir(parents=True, exist_ok=True)
         link = self.home / "plugins" / "local-attention-layer"
         if not link.exists():
             link.symlink_to(REPO_ROOT)
         lines = ["context:", "  engine: local-attention-layer", "compression:", "  enabled: false", "local_attention_layer:", f"  mode: {mode}"]
-        lines += [f"  {key}: {value}" for key, value in ctx_hop.items()]
+        lines += [f"  {key}: {value}" for key, value in settings.items()]
         (self.home / "config.yaml").write_text("\n".join(lines) + "\n", encoding="utf-8")
         self.monkeypatch.setenv("HERMES_HOME", str(self.home))
 
-    def engine(self, session: str = "s1", *, mode: Optional[str] = "active", window: int = 65_536, **ctx_hop: Any):
+    def engine(self, session: str = "s1", *, mode: Optional[str] = "active", window: int = 65_536, **settings: Any):
         """An engine loaded by Hermes's own plugin loader and bound the way agent init binds it.
 
         ``mode=None`` reuses the config already written (a restart keeps its config).
@@ -114,11 +114,11 @@ class Kit:
         from plugins.context_engine import load_context_engine
 
         if mode is not None:
-            self.write_config(mode, **ctx_hop)
+            self.write_config(mode, **settings)
         engine = load_context_engine("local-attention-layer")
         assert engine is not None, "Hermes did not load the engine from the scratch home"
         engine = engine.clone_for_agent()
-        engine.update_model("hop64:latest", window)
+        engine.update_model("work:latest", window)
         engine.bind_session_state(None, session, persistence=self.persistence())
         return engine
 
@@ -158,20 +158,20 @@ class Kit:
         return [e for e in out if kind is None or e.get("event") == kind]
 
     def state(self, session: str = "s1"):
-        from ctx_hop_plugin.state import HopStateStore
+        from local_attention_layer.state import SlideStateStore
 
-        return HopStateStore(self.home).get(session)
+        return SlideStateStore(self.home).get(session)
 
     @staticmethod
     def header_index(messages: list[dict[str, Any]]) -> Optional[int]:
         for i, m in enumerate(messages):
-            if isinstance(m.get("content"), str) and m["content"].startswith("[ctx-hop attention frame"):
+            if isinstance(m.get("content"), str) and m["content"].startswith("[slide frame"):
                 return i
         return None
 
     @staticmethod
     def stubs(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        return [m for m in messages if m.get("role") == "tool" and str(m.get("content", "")).startswith("[ctx-hop stub:")]
+        return [m for m in messages if m.get("role") == "tool" and str(m.get("content", "")).startswith("[slide stub:")]
 
 
 @pytest.fixture

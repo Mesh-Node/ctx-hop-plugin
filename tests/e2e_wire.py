@@ -25,7 +25,7 @@ from pathlib import Path
 PLUGIN = Path(__file__).resolve().parent.parent
 HERMES_ROOT = Path(os.environ.get("HERMES_AGENT_ROOT") or (Path.home() / ".hermes" / "hermes-agent"))
 WINDOW = 65_536
-MODEL = "hop-e2e"
+MODEL = "slide-e2e"
 
 WIRE: list[dict] = []          # every chat request with tools, in order
 AUX: list[dict] = []           # any other request (titles and the like)
@@ -67,18 +67,18 @@ class Handler(BaseHTTPRequestHandler):
                 action = ("text", "ok")
         n = len(WIRE)
         if action[0] == "fetch_first_stub":
-            match = re.search(r'hop_fetch\(session_id=\\?"([^"\\]+)\\?", message_uid=\\?"([0-9a-f]{32})', json.dumps(body["messages"]))
+            match = re.search(r'slide_fetch\(session_id=\\?"([^"\\]+)\\?", message_uid=\\?"([0-9a-f]{32})', json.dumps(body["messages"]))
             if match:
-                action = ("tool", "hop_fetch", {"session_id": match.group(1), "message_uid": match.group(2)})
+                action = ("tool", "slide_fetch", {"session_id": match.group(1), "message_uid": match.group(2)})
             else:
                 action = ("text", "NO STUB FOUND IN REQUEST")
         if action[0] == "fetch_header_uid":
             # A row behind the cursor: its message_uid is named only in the frame header.
             blob = json.dumps(body["messages"])
-            sid = re.search(r'hop_fetch\(session_id=\\?"([^"\\]+)', blob)
+            sid = re.search(r'slide_fetch\(session_id=\\?"([^"\\]+)', blob)
             uid = re.search(r'- read_file: message_uid=\\?"([0-9a-f]{32})', blob)
             if sid and uid:
-                action = ("tool", "hop_fetch", {"session_id": sid.group(1), "message_uid": uid.group(1), "offset": 0})
+                action = ("tool", "slide_fetch", {"session_id": sid.group(1), "message_uid": uid.group(1), "offset": 0})
             else:
                 action = ("text", "NO HEADER UID FOUND IN REQUEST")
         if action[0] == "fetch_next_page":
@@ -86,7 +86,7 @@ class Handler(BaseHTTPRequestHandler):
                      if m.get("role") == "tool" and '"next_offset"' in text_of(m)]
             row = next((r for r in pages[-1]["rows"] if r["is_target"]), None) if pages else None
             if row and row.get("next_offset"):
-                action = ("tool", "hop_fetch", {"session_id": pages[-1]["session_id"],
+                action = ("tool", "slide_fetch", {"session_id": pages[-1]["session_id"],
                                                 "message_uid": row["message_uid"], "offset": row["next_offset"]})
             else:
                 action = ("text", "NO NEXT PAGE FOUND IN REQUEST")
@@ -199,11 +199,11 @@ def main() -> int:
     print(f"engine={getattr(engine, 'name', type(engine).__name__)} context_length={engine.context_length} "
           f"threshold_tokens={engine.threshold_tokens} compression_enabled={agent.compression_enabled}")
     tools = [t["function"]["name"] for t in agent.tools]
-    print(f"hop_fetch registered as a tool: {'hop_fetch' in tools}")
+    print(f"slide_fetch registered as a tool: {'slide_fetch' in tools}")
     check("Hermes loaded the local-attention-layer engine with compression disabled",
           getattr(engine, "name", "") == "local-attention-layer" and agent.compression_enabled is False)
     check("the engine reads the configured window", engine.context_length == WINDOW)
-    check("hop_fetch is registered as a tool", "hop_fetch" in tools)
+    check("slide_fetch is registered as a tool", "slide_fetch" in tools)
 
     def read(i):
         return ("tool", "read_file", {"path": paths[i]})
@@ -259,11 +259,11 @@ def main() -> int:
 
     # ---------------------------------------------------------------- what went over the wire
     print(f"\nrequests on the wire: {len(WIRE)} (other requests: {len(AUX)})")
-    header_idx = lambda msgs: next((i for i, m in enumerate(msgs) if text_of(m).startswith("[ctx-hop attention frame")), None)
+    header_idx = lambda msgs: next((i for i, m in enumerate(msgs) if text_of(m).startswith("[slide frame")), None)
     rows = []
     for n, body in enumerate(WIRE):
         msgs = body["messages"]
-        stubs = sum(1 for m in msgs if m.get("role") == "tool" and text_of(m).startswith("[ctx-hop stub:"))
+        stubs = sum(1 for m in msgs if m.get("role") == "tool" and text_of(m).startswith("[slide stub:"))
         rows.append((n, len(msgs), wire_tokens(body), header_idx(msgs), stubs))
     print(" req  msgs  tokens  header_at  stubs")
     for n, count, tokens, hidx, stubs in rows:
@@ -315,21 +315,21 @@ def main() -> int:
               f"{wire_tokens(WIRE[framed[0] - 1])} -> {wire_tokens(WIRE[framed[0]])} tokens")
         print("roles after the header:", [m.get("role") for m in first[hidx + 1: hidx + 7]], "...")
         last_tool = [m for m in first if m.get("role") == "tool"][-1]
-        print("newest tool result at the cut is verbatim:", not text_of(last_tool).startswith("[ctx-hop stub:"),
+        print("newest tool result at the cut is verbatim:", not text_of(last_tool).startswith("[slide stub:"),
               f"({len(text_of(last_tool))} chars)")
 
     fetched_ok = False
-    # hop_fetch through the real tool path and the real store.
+    # slide_fetch through the real tool path and the real store.
     fetch_results = [m for body in WIRE for m in body["messages"]
                      if m.get("role") == "tool" and '"matched_index"' in text_of(m)]
     if fetch_results:
         payload = json.loads(text_of(fetch_results[-1]))
         row = next(r for r in payload["rows"] if r["is_target"])
         fetched_ok = bool(payload["success"]) and row["role"] == "tool" and "MARK-" in row["content"]
-        print(f"\nhop_fetch returned success={payload['success']} role={row['role']} tool={row['tool_name']} "
+        print(f"\nslide_fetch returned success={payload['success']} role={row['role']} tool={row['tool_name']} "
               f"chars={len(row['content'])} contains_MARK={'MARK-' in row['content']}")
     else:
-        print("\nhop_fetch result not seen on the wire")
+        print("\nslide_fetch result not seen on the wire")
 
     # The transcript on disk must still hold every tool result in full.
     from persistence.conversation.messages import TranscriptRead
@@ -340,9 +340,9 @@ def main() -> int:
         stored = store.messages.read_transcript(session_id, TranscriptRead())
         tool_rows = [r for r in stored if r.role == "tool"]
         full = sum(1 for r in tool_rows if "MARK-" in text_of({"content": r.content}))
-        stub_rows = sum(1 for r in stored if text_of({"content": r.content}).startswith("[ctx-hop"))
+        stub_rows = sum(1 for r in stored if text_of({"content": r.content}).startswith("[slide"))
         print(f"\ntranscript on disk: {len(stored)} rows, {len(tool_rows)} tool rows, "
-              f"{full} read_file results stored in full, rows starting with '[ctx-hop': {stub_rows}, "
+              f"{full} read_file results stored in full, rows starting with '[slide': {stub_rows}, "
               f"rows with a message_uid: {sum(1 for r in stored if r.message_uid)}")
         read_rows = [r for r in tool_rows if r.tool_name == "read_file"]
         check("every read_file result is stored in full on disk", bool(read_rows) and full >= len(read_rows))
@@ -413,7 +413,7 @@ def main() -> int:
         # uids: in the header (and the stubs), never in the user's own text
         header_uids = set(uid_re.findall(text_of(cut[1])))
         user_text_uids = [u for body in WIRE for m in body["messages"]
-                          if m.get("role") == "user" and not text_of(m).startswith("[ctx-hop attention frame")
+                          if m.get("role") == "user" and not text_of(m).startswith("[slide frame")
                           for u in uid_re.findall(text_of(m))]
         dropped_uids = {d["message_uid"] for d in slides[0].get("dropped_tools", [])}
         print(f"\nmessage_uids in the header at cut #1: {sorted(header_uids)}; "
@@ -422,9 +422,9 @@ def main() -> int:
         check("no user-typed message on the wire carries a message_uid", not user_text_uids)
 
         # paging: the dropped row, read by message_uid at offset 0 and then at next_offset
-        fetch_events = [e for e in events if e["event"] == "hop_fetch"]
+        fetch_events = [e for e in events if e["event"] == "slide_fetch"]
         for e in fetch_events:
-            print(f"  hop_fetch message_uid={e['message_uid']} offset={e['offset']} returned_chars={e['returned_chars']} "
+            print(f"  slide_fetch message_uid={e['message_uid']} offset={e['offset']} returned_chars={e['returned_chars']} "
                   f"total_chars={e['total_chars']} truncated={e['truncated']} next_offset={e['next_offset']}")
         pages = {}
         for body in WIRE:
@@ -438,7 +438,7 @@ def main() -> int:
         joined = "".join(pages[k] for k in sorted(pages))
         print(f"  dropped row read back in {len(pages)} page(s) at offsets {sorted(pages)}: {len(joined)} chars; "
               f"on disk: {len(on_disk)} chars; identical: {joined == on_disk and bool(joined)}")
-        check("hop_fetch paged a dropped row by message_uid and the pages equal the row on disk",
+        check("slide_fetch paged a dropped row by message_uid and the pages equal the row on disk",
               len(pages) == 2 and joined == on_disk and bool(joined))
         check("active mode returned a frame on every call from the cut on",
               not any(SELECT_RETURNS[over + 1:]) and all(SELECT_RETURNS[: over + 1]))
@@ -479,7 +479,7 @@ def main() -> int:
         check("inside each frame no tool result turned into a stub after the cut",
               bool(frame_of) and all(len(counts) == 1 for counts in frame_of.values()))
         check("the frame survived a new agent on the stored session", same_header is True and extends is True)
-        check("hop_fetch returned the original tool result from disk", fetched_ok)
+        check("slide_fetch returned the original tool result from disk", fetched_ok)
         check("the header names the last real request, not 'continue'",
               bool(headers) and "Task: Read the docs in the files directory" in headers[0][1])
         check("the header says where the model left off",

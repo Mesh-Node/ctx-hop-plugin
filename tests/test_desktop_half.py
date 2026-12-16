@@ -1,6 +1,6 @@
 """The Desktop half, run in Node against a stand-in for '@hermes/plugin-sdk' and 'react'.
 
-Hermes turns a single-pane plugin off when that pane is closed. The Hop Window is therefore an
+Hermes turns a single-pane plugin off when that pane is closed. The Slide Window is therefore an
 on-demand workspace tile with its own close handler, and closing it must leave the status chip and
 the plugin in place. These tests also hold the components to a fixed hook count, because React
 fails a component whose hooks change in number between renders.
@@ -96,10 +96,10 @@ assert.ok(chip, 'status chip registered')
 assert.equal(palette?.data?.id, 'local-attention-layer.open')
 
 palette.data.run()
-assert.equal(calls.opened.length, 1, 'palette opens the Hop Window')
+assert.equal(calls.opened.length, 1, 'palette opens the Slide Window')
 const first = calls.opened[0]
 assert.equal(first.id, 'local-attention-layer')
-assert.equal(first.options.title, 'Hop Window')
+assert.equal(first.options.title, 'Slide Window')
 assert.equal(first.options.surface, 'tool-panel')
 assert.equal(typeof first.options.render, 'function')
 assert.equal(typeof first.options.onClose, 'function')
@@ -112,7 +112,7 @@ first.close()  // the person closes the tile; the host runs its closer
 assert.equal(calls.closed, 1)
 const chipElement = chip.render()
 chipElement.type(chipElement.props).props.onClick()
-assert.equal(calls.opened.length, 2, 'the chip reopens the Hop Window after a close')
+assert.equal(calls.opened.length, 2, 'the chip reopens the Slide Window after a close')
 assert.ok(ctx.registered.includes(chip), 'the chip survives the close')
 
 host.state.focusedSessionProfile.value = 'default'
@@ -122,11 +122,11 @@ const chipWithout = hooksUsedBy(() => chipElement.type(chipElement.props))
 assert.equal(chipWithProfile, chipWithout, 'chip hook count does not depend on the focused profile')
 
 const paneElement = calls.opened[1].options.render()
-host.state.focusedSessionProfile.value = 'hop64'
+host.state.focusedSessionProfile.value = 'work'
 const paneWithProfile = hooksUsedBy(() => paneElement.type(paneElement.props))
 host.state.focusedSessionProfile.value = null
 const paneWithout = hooksUsedBy(() => paneElement.type(paneElement.props))
-assert.equal(paneWithProfile, paneWithout, 'Hop Window hook count does not depend on the focused profile')
+assert.equal(paneWithProfile, paneWithout, 'Slide Window hook count does not depend on the focused profile')
 
 ctx.disposers.forEach(fn => fn())  // plugin unload closes the open tile
 assert.equal(calls.closed, 2, 'unloading the plugin closes its tile')
@@ -158,7 +158,7 @@ def _harness(tmp_path: Path, plugin_js: Path) -> Path:
 
 
 @pytest.mark.skipif(NODE is None, reason="node is not installed")
-def test_the_hop_window_opens_on_demand_and_closing_it_keeps_the_plugin(tmp_path):
+def test_the_slide_window_opens_on_demand_and_closing_it_keeps_the_plugin(tmp_path):
     root = _harness(tmp_path, PLUGIN_JS)
     proc = subprocess.run([NODE, "runner.mjs"], cwd=root, capture_output=True, text=True, timeout=60)
     assert proc.returncode == 0, proc.stdout + proc.stderr

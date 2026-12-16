@@ -2,7 +2,7 @@
 // Auto-reconciled from <hermes_home>/plugins/local-attention-layer/desktop/plugin.js.
 //
 // The engine runs in the gateway. This half only shows it: a status-bar chip that is always there,
-// and a Hop Window opened on demand from that chip or the command palette. The Hop Window is an
+// and a Slide Window opened on demand from that chip or the command palette. The Slide Window is an
 // on-demand workspace tile (host.openWorkspace) with its own close handler, so closing it closes
 // the tile and nothing else. A docked pane would not work here: Hermes turns a single-pane plugin
 // off when that pane is closed, which also removed the chip and read as the protocol stopping.
@@ -29,7 +29,7 @@ function jsx(type, props, key) {
 const jsxs = jsx
 
 const PLUGIN_ID = 'local-attention-layer'
-const WINDOW_TITLE = 'Hop Window'
+const WINDOW_TITLE = 'Slide Window'
 // host.openWorkspace id; the host names the tile's pane `plugin-workspace:<id>`.
 const WINDOW_KEY = PLUGIN_ID
 const WINDOW_PANE_ID = `plugin-workspace:${WINDOW_KEY}`
@@ -69,7 +69,7 @@ function formatNum(n) {
   return Math.round(n).toLocaleString()
 }
 
-function HopPane({ ctx }) {
+function SlidePane({ ctx }) {
   const runtimeSid = useValue(host.state.focusedSessionId)
   const storedSid = useValue(host.state.focusedStoredSessionId)
   const profile = useFocusedProfile()
@@ -174,7 +174,7 @@ function HopPane({ ctx }) {
           jsxs('div', {
             className: 'flex flex-col',
             children: [
-              jsx('span', { className: 'font-semibold text-sm', children: 'Hop Attention Window' }),
+              jsx('span', { className: 'font-semibold text-sm', children: 'Slide Window' }),
               jsx('span', {
                 className: 'text-(--ui-text-tertiary)',
                 children: `profile: ${profile} · gateway: ${gateway}`,
@@ -299,8 +299,8 @@ function HopPane({ ctx }) {
                               children:
                                 item.event === 'frame'
                                   ? `${item.mode} frame${item.did_slide ? ' (SLIDE)' : ''}`
-                                  : item.event === 'hop_fetch'
-                                    ? `hop_fetch ${item.tool_name || 'row'} @${item.offset ?? 0}`
+                                  : item.event === 'slide_fetch'
+                                    ? `slide_fetch ${item.tool_name || 'row'} @${item.offset ?? 0}`
                                     : `${item.mode} ${item.decision || 'usage'}`,
                             }),
                             jsx('span', {
@@ -308,7 +308,7 @@ function HopPane({ ctx }) {
                               children:
                                 item.event === 'frame'
                                   ? `${item.frame_msg_count}/${item.full_msg_count} msgs`
-                                  : item.event === 'hop_fetch'
+                                  : item.event === 'slide_fetch'
                                     ? `${formatNum(item.returned_chars)}/${formatNum(item.total_chars)} ch${item.truncated ? '…' : ''}`
                                     : `${formatNum(item.prompt_tokens)} tok`,
                             }),
@@ -332,19 +332,19 @@ function HopPane({ ctx }) {
   })
 }
 
-function HopStatusChip({ ctx, onOpen }) {
+function SlideStatusChip({ ctx, onOpen }) {
   const runtimeSid = useValue(host.state.focusedSessionId)
   const storedSid = useValue(host.state.focusedStoredSessionId)
   const profile = useFocusedProfile()
   const usage = useValue(host.state.focusedUsage)
   const sessionId = pickSessionId(storedSid, runtimeSid)
-  const [label, setLabel] = useState('Hop --')
+  const [label, setLabel] = useState('Slide --')
 
   useEffect(() => {
     const live = readUsageNumbers(usage)
     if (live.contextLength > 0) {
       const pct = Math.round((live.prompt / live.contextLength) * 100)
-      setLabel(`Hop ${pct}%`)
+      setLabel(`Slide ${pct}%`)
     }
     if (!sessionId) return
     let active = true
@@ -359,9 +359,9 @@ function HopStatusChip({ ctx, onOpen }) {
         if (row && row.context_length > 0) {
           const pct = Math.round((row.peak_prompt_tokens / row.context_length) * 100)
           const slides = mode === 'dry_run' ? row.shadow_slide_count : row.slide_count
-          setLabel(slides > 0 ? `Hop ${pct}% · #${slides} (${tag})` : `Hop ${pct}% (${tag})`)
+          setLabel(slides > 0 ? `Slide ${pct}% · #${slides} (${tag})` : `Slide ${pct}% (${tag})`)
         } else {
-          setLabel(`Hop (${tag})`)
+          setLabel(`Slide (${tag})`)
         }
       })
       .catch(() => {})
@@ -382,8 +382,8 @@ function HopStatusChip({ ctx, onOpen }) {
   })
 }
 
-// One Hop Window per plugin load. A second open re-fronts the tile instead of stacking another one.
-function createHopWindow(ctx) {
+// One Slide Window per plugin load. A second open re-fronts the tile instead of stacking another one.
+function createSlideWindow(ctx) {
   let closeTile = null
   const usesWorkspace = typeof host.openWorkspace === 'function'
 
@@ -410,7 +410,7 @@ function createHopWindow(ctx) {
         onClose: () => {
           closeTile = null
         },
-        render: () => jsx(HopPane, { ctx }),
+        render: () => jsx(SlidePane, { ctx }),
       })
     } catch (err) {
       closeTile = null
@@ -432,13 +432,13 @@ export default {
   name: 'Local Attention Layer',
   defaultEnabled: true,
   register(ctx) {
-    const hopWindow = createHopWindow(ctx)
+    const slideWindow = createSlideWindow(ctx)
     const contributions = [
       {
         id: 'status-chip',
         area: STATUSBAR_AREAS.right,
         order: 125,
-        render: () => jsx(HopStatusChip, { ctx, onOpen: hopWindow.open }),
+        render: () => jsx(SlideStatusChip, { ctx, onOpen: slideWindow.open }),
       },
       {
         id: 'palette-open',
@@ -446,21 +446,21 @@ export default {
         data: {
           id: `${PLUGIN_ID}.open`,
           label: `Local Attention Layer: Open ${WINDOW_TITLE}`,
-          keywords: ['hop', 'context', 'window', 'slide', 'attention'],
-          run: hopWindow.open,
+          keywords: ['slide', 'attention', 'context', 'window', 'frame'],
+          run: slideWindow.open,
         },
       },
     ]
-    if (!hopWindow.usesWorkspace) {
+    if (!slideWindow.usesWorkspace) {
       contributions.unshift({
         id: PANE_ID,
         area: PANES_AREA,
         title: WINDOW_TITLE,
         data: { placement: 'right', width: '320px', collapsible: true },
-        render: () => jsx(HopPane, { ctx }),
+        render: () => jsx(SlidePane, { ctx }),
       })
     }
     ctx.registerMany(contributions)
-    if (typeof ctx.onDispose === 'function') ctx.onDispose(hopWindow.dispose)
+    if (typeof ctx.onDispose === 'function') ctx.onDispose(slideWindow.dispose)
   },
 }

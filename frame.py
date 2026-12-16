@@ -1,4 +1,4 @@
-"""Deterministic attention-frame construction for the ctx-hop engine.
+"""Deterministic attention-frame construction for the slide engine.
 
 Vocabulary used throughout:
 
@@ -20,11 +20,10 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Mapping, Optional, Sequence
 
-from .config import HopConfig
+from .config import SlideConfig
+from .legacy import is_frame_header, is_stub
 from .metrics import estimate_message_tokens, estimate_messages_tokens, extract_text_for_sizing
-
-HEADER_PREFIX = "[ctx-hop attention frame"
-STUB_PREFIX = "[ctx-hop stub:"
+from .protocol import FETCH_TOOL, HEADER_PREFIX, STUB_PREFIX
 
 # Tokens held back from the carried-tail budget for the header itself.
 HEADER_RESERVE_TOKENS = 300
@@ -220,7 +219,7 @@ def group_ranges(rows: Sequence[Row], start: int = 0) -> list[tuple[int, int]]:
     return groups
 
 
-def overlap_budget_tokens(context_length: int, cfg: HopConfig) -> int:
+def overlap_budget_tokens(context_length: int, cfg: SlideConfig) -> int:
     """Carried-tail budget: ``overlap_max_fraction`` of the window, capped at ``overlap_max_tokens``."""
     if context_length and context_length > 0:
         scaled = int(context_length * cfg.overlap_max_fraction)
@@ -269,7 +268,7 @@ def stub_for(row: Row, *, session_id: str, threshold_tokens: int) -> Optional[di
     if msg.get("role") != "tool" or not row.has_id:
         return None
     content = msg.get("content")
-    if isinstance(content, str) and content.startswith(STUB_PREFIX):
+    if is_stub(content):
         return None
     est = estimate_message_tokens(msg)
     if est <= threshold_tokens:
@@ -279,8 +278,8 @@ def stub_for(row: Row, *, session_id: str, threshold_tokens: int) -> Optional[di
     stub = {k: v for k, v in msg.items() if k != "content"}
     stub["content"] = (
         f"{STUB_PREFIX} '{tool_name}' result omitted from this frame (~{est} est. tokens). "
-        f'Read the exact text with hop_fetch(session_id="{session_id}", {ref}). '
-        "If truncated, call hop_fetch again with offset=next_offset to read the next page.]"
+        f'Read the exact text with {FETCH_TOOL}(session_id="{session_id}", {ref}). '
+        f"If truncated, call {FETCH_TOOL} again with offset=next_offset to read the next page.]"
     )
     return stub
 
@@ -331,7 +330,7 @@ def plan_slide(
     head: int,
     prev_cursor_idx: Optional[int],
     context_length: int,
-    cfg: HopConfig,
+    cfg: SlideConfig,
     session_id: str,
 ) -> SlidePlan:
     """Choose the cursor and boundary for a cut made on this request.
@@ -400,7 +399,7 @@ def _row_text(row: Row) -> str:
 
 
 def _is_substantive_request(text: str) -> bool:
-    if not text or text.startswith(HEADER_PREFIX):
+    if not text or is_frame_header(text):
         return False
     lowered = text.lower().strip(" .!?")
     if lowered in _CONTINUATIONS:
@@ -440,7 +439,7 @@ def first_user_text_from_store(persistence: Any, session_id: str) -> Optional[st
         for row in persistence.messages.read_transcript(session_id, TranscriptRead(limit=10, offset=0)):
             if getattr(row, "role", None) == "user":
                 text = extract_text_for_sizing(getattr(row, "content", None)).strip()
-                if text and not text.startswith(HEADER_PREFIX):
+                if text and not is_frame_header(text):
                     return _clip(text)
     except Exception:
         return None
@@ -491,11 +490,11 @@ def render_header(
     if stubbed_count > 0 and dropped_count > 0:
         history_line = (
             f"History: the {dropped_count} message(s) before this frame, and the {stubbed_count} "
-            f"tool result(s) shown as ctx-hop stubs, stay verbatim on disk at {pointer}."
+            f"tool result(s) shown as slide stubs, stay verbatim on disk at {pointer}."
         )
     elif stubbed_count > 0:
         history_line = (
-            f"History: the {stubbed_count} tool result(s) shown as ctx-hop stubs "
+            f"History: the {stubbed_count} tool result(s) shown as slide stubs "
             f"stay verbatim on disk at {pointer}."
         )
     else:
@@ -504,7 +503,7 @@ def render_header(
         )
     lines.append(history_line)
     if dropped_tools:
-        lines.append("Dropped tool results behind cursor (stored on disk; fetch with hop_fetch):")
+        lines.append(f"Dropped tool results behind cursor (stored on disk; fetch with {FETCH_TOOL}):")
         for ref in dropped_tools:
             id_part = f'message_uid="{ref.uid}"' if ref.uid else f"row_id={ref.row_id}"
             lines.append(f"- {ref.tool_name}: {id_part} (behind cursor, {ref.chars:,} chars)")
@@ -515,8 +514,8 @@ def render_header(
                 f"showing latest {len(dropped_tools)} of {dropped_tools_total})"
             )
     lines.append(
-        f'Read exact text with hop_fetch(session_id="{session_id}", message_uid=..., offset=0). '
-        "If truncated, call hop_fetch again with offset=next_offset to read the next page. "
+        f'Read exact text with {FETCH_TOOL}(session_id="{session_id}", message_uid=..., offset=0). '
+        f"If truncated, call {FETCH_TOOL} again with offset=next_offset to read the next page. "
         "Fetch omitted details; do not reconstruct them from memory."
     )
     return "\n".join(lines)
@@ -531,7 +530,7 @@ def build_frame(
     boundary_idx: Optional[int],
     header_text: str,
     session_id: str,
-    cfg: HopConfig,
+    cfg: SlideConfig,
 ) -> FrameBuildResult:
     """System rows, prefill rows, the stored header, then every row from the cursor on.
 
@@ -568,7 +567,7 @@ def emergency_tail(
     request_messages: Sequence[Mapping[str, Any]],
     *,
     context_length: int,
-    cfg: HopConfig,
+    cfg: SlideConfig,
     session_id: str,
     profile: str,
     reason: str,
@@ -596,8 +595,8 @@ def emergency_tail(
     pointer = f"@session:{profile or 'default'}/{session_id}" if session_id else "the session transcript"
     header = (
         f"{HEADER_PREFIX} | emergency tail]\n"
-        f"ctx-hop could not build its normal frame ({_clip(reason, 160)}). This request carries only the "
+        f"The Local Attention Layer could not build its normal frame ({_clip(reason, 160)}). This request carries only the "
         f"newest {len(rows) - start} message(s); {start} earlier message(s) stay verbatim on disk at {pointer}.\n"
-        "Read exact text with hop_fetch (call again with offset=next_offset if truncated). Fetch omitted details; do not reconstruct them from memory."
+        f"Read exact text with {FETCH_TOOL} (call again with offset=next_offset if truncated). Fetch omitted details; do not reconstruct them from memory."
     )
     return list(system_msgs) + [{"role": "user", "content": header}] + [row.msg for row in rows[start:]]

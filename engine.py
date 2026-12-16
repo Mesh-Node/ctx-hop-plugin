@@ -1,4 +1,4 @@
-"""CtxHopEngine: a stepped sliding attention window implemented as a Hermes ContextEngine.
+"""SlideEngine: a stepped sliding attention window implemented as a Hermes ContextEngine.
 
 The transcript on disk is the memory. The request Hermes sends is the attention frame. This engine
 never rewrites the transcript; it only chooses which stored rows each request carries.
@@ -21,7 +21,7 @@ from typing import Any, Mapping, Optional
 
 from agent.context_engine import ContextEngine
 
-from .config import PLUGIN_NAME, HopConfig, load_hop_config, profile_name_from_home, resolve_hermes_home
+from .config import PLUGIN_NAME, SlideConfig, load_slide_config, profile_name_from_home, resolve_hermes_home
 from .frame import (
     FrameError,
     align_rows,
@@ -39,6 +39,7 @@ from .frame import (
     render_header,
     split_system_and_body,
 )
+from .protocol import FETCH_TOOL, HEADER_PREFIX
 from .metrics import (
     confirms_suspect,
     decide,
@@ -50,18 +51,18 @@ from .metrics import (
     threshold_tokens_for,
     truncation_reason,
 )
-from .state import FrameLogger, HopStateStore, SessionCursorState
+from .state import FrameLogger, SlideStateStore, SessionCursorState
 
-logger = logging.getLogger("hermes.ctx_hop")
+logger = logging.getLogger("hermes.local_attention_layer")
 
 DEFAULT_TASK = "Continue the active task."
 
-_HOP_FETCH_TOOL_SCHEMA: dict[str, Any] = {
-    "name": "hop_fetch",
+_SLIDE_FETCH_TOOL_SCHEMA: dict[str, Any] = {
+    "name": FETCH_TOOL,
     "description": (
         "Fetch verbatim messages from a session transcript on disk by message_uid or row_id "
         "when an earlier tool result or turn was omitted from the current attention frame "
-        "(use a message_uid from a ctx-hop stub or the dropped-tool list in the attention frame header). "
+        "(use a message_uid from a slide stub or the dropped-tool list in the slide frame header). "
         "If truncated is true, call again with offset=next_offset to read subsequent pages."
     ),
     "parameters": {
@@ -73,11 +74,11 @@ _HOP_FETCH_TOOL_SCHEMA: dict[str, Any] = {
             },
             "message_uid": {
                 "type": "string",
-                "description": "32-hex message_uid from a ctx-hop stub, cursor, or dropped-tool list in the header.",
+                "description": "32-hex message_uid from a slide stub, cursor, or dropped-tool list in the header.",
             },
             "row_id": {
                 "type": "integer",
-                "description": "Numeric SQLite row_id from a ctx-hop stub or header.",
+                "description": "Numeric SQLite row_id from a slide stub or header.",
             },
             "around": {
                 "type": "integer",
@@ -129,16 +130,16 @@ class _Side:
         return self.get("cursor_uid") is not None or self.get("cursor_row_id") is not None
 
 
-class CtxHopEngine(ContextEngine):
+class SlideEngine(ContextEngine):
     """Deterministic stepped sliding attention window over verbatim session transcripts."""
 
     emit_automatic_compaction_status: bool = False
 
-    def __init__(self, *, hermes_home: Optional[Path | str] = None, config: Optional[HopConfig] = None):
+    def __init__(self, *, hermes_home: Optional[Path | str] = None, config: Optional[SlideConfig] = None):
         self._hermes_home: Path = resolve_hermes_home(hermes_home)
         self._profile: str = profile_name_from_home(self._hermes_home)
-        self._cfg: HopConfig = config or load_hop_config(self._hermes_home)
-        self._store: HopStateStore = HopStateStore(self._hermes_home)
+        self._cfg: SlideConfig = config or load_slide_config(self._hermes_home)
+        self._store: SlideStateStore = SlideStateStore(self._hermes_home)
         self._frame_log: FrameLogger = FrameLogger(self._hermes_home, max_bytes=self._cfg.log_max_bytes)
 
         self._session_id: str = ""
@@ -164,7 +165,7 @@ class CtxHopEngine(ContextEngine):
         self.threshold_tokens: int = 0
         # A slide is not a compression: the transcript is never rewritten. Hermes shows
         # compression_count as "Compressions: N" in Desktop and /usage, so it stays 0.
-        # The slide count lives in state.sqlite3, frames.jsonl and /hop status.
+        # The slide count lives in state.sqlite3, frames.jsonl and /slide status.
         self.compression_count: int = 0
 
     @property
@@ -173,9 +174,9 @@ class CtxHopEngine(ContextEngine):
 
     # ------------------------------------------------------------------ lifecycle
 
-    def clone_for_agent(self) -> "CtxHopEngine":
+    def clone_for_agent(self) -> "SlideEngine":
         """Return a per-agent engine without deepcopying SQLite/threading locks."""
-        clone = CtxHopEngine(hermes_home=self._hermes_home, config=self._cfg)
+        clone = SlideEngine(hermes_home=self._hermes_home, config=self._cfg)
         clone.context_length = self.context_length
         clone.threshold_percent = self.threshold_percent
         clone.threshold_tokens = self.threshold_tokens
@@ -187,8 +188,8 @@ class CtxHopEngine(ContextEngine):
             return
         self._hermes_home = resolved
         self._profile = profile_name_from_home(resolved)
-        self._cfg = load_hop_config(resolved)
-        self._store = HopStateStore(resolved)
+        self._cfg = load_slide_config(resolved)
+        self._store = SlideStateStore(resolved)
         self._frame_log = FrameLogger(resolved, max_bytes=self._cfg.log_max_bytes)
         self._cached_state = None
         self.threshold_percent = self._cfg.threshold_fraction
@@ -208,7 +209,7 @@ class CtxHopEngine(ContextEngine):
         try:
             state = self._store.get(self._session_id)
         except Exception as exc:
-            logger.warning("ctx-hop could not read frame state for session=%s: %s", self._session_id, exc)
+            logger.warning("could not read frame state for session=%s: %s", self._session_id, exc)
             return
         if state is None:
             return
@@ -254,7 +255,7 @@ class CtxHopEngine(ContextEngine):
         """/new or /reset: clear in-memory counters only.
 
         The stored frame belongs to the session id it was cut for. A session that is ended here can be
-        resumed later, and it needs its cursor then. ``/hop reset`` is the explicit way to clear one.
+        resumed later, and it needs its cursor then. ``/slide reset`` is the explicit way to clear one.
         """
         super().on_session_reset()
         self._sent_chars = None
@@ -290,7 +291,7 @@ class CtxHopEngine(ContextEngine):
         except Exception as exc:
             if self._cached_state is None or self._cached_state.session_id != self._session_id:
                 raise
-            logger.warning("ctx-hop state store unreadable (%s); using the last known frame", exc)
+            logger.warning("state store unreadable (%s); using the last known frame", exc)
             return copy.copy(self._cached_state)
         self._cached_state = copy.copy(state)
         return state
@@ -302,7 +303,7 @@ class CtxHopEngine(ContextEngine):
             self._store.upsert(state)
             return True
         except Exception as exc:
-            logger.warning("ctx-hop could not persist frame state for session=%s: %s", state.session_id, exc)
+            logger.warning("could not persist frame state for session=%s: %s", state.session_id, exc)
             return False
 
     def _log(self, record: dict[str, Any]) -> None:
@@ -338,7 +339,7 @@ class CtxHopEngine(ContextEngine):
             self._record_usage(prompt)
         except Exception as exc:
             # Hermes calls this inside the turn loop; a bookkeeping fault must not fail the turn.
-            logger.warning("ctx-hop usage bookkeeping failed on session=%s: %s", self._session_id, exc)
+            logger.warning("usage bookkeeping failed on session=%s: %s", self._session_id, exc)
             self._log({"event": "usage_error", "session_id": self._session_id, "error": f"{type(exc).__name__}: {exc}"})
 
     def _record_usage(self, prompt: int) -> None:
@@ -360,7 +361,7 @@ class CtxHopEngine(ContextEngine):
         if trunc:
             state.last_truncation_reason = trunc
             logger.warning(
-                "ctx-hop detected likely silent truncation (%s) on session=%s: tokens %s->%s chars %s->%s",
+                "detected likely silent truncation (%s) on session=%s: tokens %s->%s chars %s->%s",
                 trunc, self._session_id, prev_tokens, prompt, prev_chars, curr_chars,
             )
 
@@ -544,7 +545,7 @@ class CtxHopEngine(ContextEngine):
             assert cursor_idx is not None
             boundary_idx = locate_boundary(rows, cursor_idx, side.get("boundary_uid"), side.get("boundary_row_id"))
 
-        header_text = side.get("header_text") or f"[ctx-hop attention frame | session {self._session_id}]"
+        header_text = side.get("header_text") or f"{HEADER_PREFIX} | session {self._session_id}]"
         header_sha256 = hashlib.sha256(header_text.encode("utf-8")).hexdigest()[:16]
         frame = build_frame(
             system_msgs,
@@ -628,7 +629,7 @@ class CtxHopEngine(ContextEngine):
                     head=head,
                     cursor_idx=cursor_idx,
                     boundary_idx=locate_boundary(rows, cursor_idx, parent.boundary_uid, parent.boundary_row_id),
-                    header_text=parent.header_text or f"[ctx-hop attention frame | session {parent.session_id}]",
+                    header_text=parent.header_text or f"{HEADER_PREFIX} | session {parent.session_id}]",
                     session_id=parent.session_id,
                     cfg=self._cfg,
                 )
@@ -671,7 +672,7 @@ class CtxHopEngine(ContextEngine):
         """Answer a fault in frame selection without ever handing Hermes an oversized request."""
         sid = self._session_id or self._parent_session_id
         error = f"{type(exc).__name__}: {exc}"
-        logger.warning("ctx-hop frame selection failed on session=%s: %s", sid, error)
+        logger.warning("frame selection failed on session=%s: %s", sid, error)
         mode = self._mode_hint or self._cfg.mode
         cached = self._cached_state
         if cached is not None and cached.session_id == self._session_id:
@@ -700,7 +701,7 @@ class CtxHopEngine(ContextEngine):
                     reason=error,
                 )
             except Exception as tail_exc:
-                logger.error("ctx-hop emergency tail failed on session=%s: %s", sid, tail_exc)
+                logger.error("emergency tail failed on session=%s: %s", sid, tail_exc)
         self._log(
             {
                 "event": "select_error",
@@ -749,7 +750,7 @@ class CtxHopEngine(ContextEngine):
                 self._write_state(state)
                 self._log({"event": "compress_requested", "session_id": self._session_id, "shadow": shadow})
             except Exception as exc:
-                logger.warning("ctx-hop could not arm a slide from compress() on session=%s: %s", self._session_id, exc)
+                logger.warning("could not arm a slide from compress() on session=%s: %s", self._session_id, exc)
         return messages
 
     # ------------------------------------------------------------------ status and tools
@@ -786,7 +787,7 @@ class CtxHopEngine(ContextEngine):
         return base
 
     def get_tool_schemas(self) -> list[dict[str, Any]]:
-        return [_HOP_FETCH_TOOL_SCHEMA]
+        return [_SLIDE_FETCH_TOOL_SCHEMA]
 
     def _read_rows_for_fetch(self, target_sid: str, fallback_messages: Any) -> list[dict[str, Any]]:
         if self._persistence is not None:
@@ -809,7 +810,7 @@ class CtxHopEngine(ContextEngine):
                 if out:
                     return out
             except Exception as exc:
-                logger.debug("hop_fetch persistence read failed for %s: %s", target_sid, exc)
+                logger.debug("%s persistence read failed for %s: %s", FETCH_TOOL, target_sid, exc)
 
         own_sid = self._session_id or self._parent_session_id
         if isinstance(fallback_messages, list) and (not own_sid or target_sid == own_sid):
@@ -827,14 +828,14 @@ class CtxHopEngine(ContextEngine):
         return []
 
     def handle_tool_call(self, name: str, args: dict[str, Any], **kwargs: Any) -> str:
-        if name != "hop_fetch":
+        if name != FETCH_TOOL:
             return json.dumps({"success": False, "error": f"Unknown context engine tool: {name}"})
         try:
-            return self._hop_fetch(args, kwargs.get("messages"))
+            return self._slide_fetch(args, kwargs.get("messages"))
         except Exception as exc:
-            return json.dumps({"success": False, "error": f"hop_fetch failed: {type(exc).__name__}: {exc}"})
+            return json.dumps({"success": False, "error": f"{FETCH_TOOL} failed: {type(exc).__name__}: {exc}"})
 
-    def _hop_fetch(self, args: Any, live_messages: Any) -> str:
+    def _slide_fetch(self, args: Any, live_messages: Any) -> str:
         if not isinstance(args, Mapping):
             return json.dumps({"success": False, "error": "Invalid tool arguments"})
 
@@ -852,7 +853,7 @@ class CtxHopEngine(ContextEngine):
             err = "offset must be a non-negative integer"
             self._log(
                 {
-                    "event": "hop_fetch",
+                    "event": FETCH_TOOL,
                     "session_id": target_sid,
                     "profile": self._profile,
                     "message_uid": uid,
@@ -868,7 +869,7 @@ class CtxHopEngine(ContextEngine):
             err = "offset must be a non-negative integer"
             self._log(
                 {
-                    "event": "hop_fetch",
+                    "event": FETCH_TOOL,
                     "session_id": target_sid,
                     "profile": self._profile,
                     "message_uid": uid,
@@ -882,7 +883,7 @@ class CtxHopEngine(ContextEngine):
             err = "offset must be >= 0"
             self._log(
                 {
-                    "event": "hop_fetch",
+                    "event": FETCH_TOOL,
                     "session_id": target_sid,
                     "profile": self._profile,
                     "message_uid": uid,
@@ -898,7 +899,7 @@ class CtxHopEngine(ContextEngine):
             err = "Specify message_uid or row_id"
             self._log(
                 {
-                    "event": "hop_fetch",
+                    "event": FETCH_TOOL,
                     "session_id": target_sid,
                     "profile": self._profile,
                     "offset": offset,
@@ -914,7 +915,7 @@ class CtxHopEngine(ContextEngine):
             err = f"No transcript rows found for session {target_sid}"
             self._log(
                 {
-                    "event": "hop_fetch",
+                    "event": FETCH_TOOL,
                     "session_id": target_sid,
                     "profile": self._profile,
                     "message_uid": uid,
@@ -940,7 +941,7 @@ class CtxHopEngine(ContextEngine):
             err = "Requested message_uid/row_id not found in transcript"
             self._log(
                 {
-                    "event": "hop_fetch",
+                    "event": FETCH_TOOL,
                     "session_id": target_sid,
                     "profile": self._profile,
                     "message_uid": uid,
@@ -975,7 +976,7 @@ class CtxHopEngine(ContextEngine):
                 page_text = (
                     page_text
                     + f"\n...[truncated at offset {end} of {total_chars} chars ({total_chars - end} remaining); "
-                    f"call hop_fetch again with offset={end} to read the next page]"
+                    f"call {FETCH_TOOL} again with offset={end} to read the next page]"
                 )
             item["content"] = page_text
             item["offset"] = row_offset
@@ -989,7 +990,7 @@ class CtxHopEngine(ContextEngine):
         target_item = payload_rows[match_idx - lo]
         self._log(
             {
-                "event": "hop_fetch",
+                "event": FETCH_TOOL,
                 "session_id": target_sid,
                 "profile": self._profile,
                 "message_uid": target_item.get("message_uid"),

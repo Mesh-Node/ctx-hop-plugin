@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from ctx_hop_plugin.metrics import (
+from local_attention_layer.metrics import (
     confirms_suspect,
     decide,
     estimate_message_tokens,

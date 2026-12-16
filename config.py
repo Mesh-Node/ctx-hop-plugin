@@ -7,6 +7,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping, Optional
 
+from .legacy import LEGACY_CONFIG_SECTION, LEGACY_DATA_DIR_NAME
+
 VALID_MODES = frozenset({"dry_run", "active"})
 DEFAULT_LOG_MAX_BYTES = 20 * 1024 * 1024
 
@@ -15,14 +17,12 @@ PLUGIN_NAME = "local-attention-layer"
 # The settings section in config.yaml, and the folder under the Hermes home that holds state and logs.
 CONFIG_SECTION = "local_attention_layer"
 DATA_DIR_NAME = "local-attention-layer"
-# This plugin was named ctx-hop through 0.2.0. An install that began under that name keeps working:
-# its settings section is still read (see settings_sources), and its data folder stays in use.
-LEGACY_CONFIG_SECTION = "ctx_hop"
-LEGACY_DATA_DIR_NAME = "ctx-hop"
+# An install that began under the plugin's earlier name keeps working: its settings section
+# (LEGACY_CONFIG_SECTION) is still read, and its data folder (LEGACY_DATA_DIR_NAME) stays in use.
 
 
 @dataclass(frozen=True, slots=True)
-class HopConfig:
+class SlideConfig:
     """Immutable runtime configuration."""
 
     mode: str = "dry_run"
@@ -70,8 +70,8 @@ def profile_name_from_home(hermes_home: Path) -> str:
 def data_dir_for(hermes_home: Path) -> Path:
     """The folder this plugin keeps its state and frame log in, under one Hermes home.
 
-    A home that already holds ``ctx-hop/state.sqlite3`` (an install from before the rename) and has no
-    ``local-attention-layer/`` folder keeps using the old one, so a session that was already cut keeps
+    A home that already holds ``<LEGACY_DATA_DIR_NAME>/state.sqlite3`` (an install from before the rename)
+    and has no ``local-attention-layer/`` folder keeps using the old one, so a session that was already cut keeps
     its cursor. Nothing is moved or copied.
     """
     current = hermes_home / DATA_DIR_NAME
@@ -142,7 +142,7 @@ def settings_sources(raw_config: Optional[Mapping[str, Any]]) -> list[tuple[str,
     1. ``plugins.entries.local-attention-layer.settings``: where Hermes keeps plugin settings. The Desktop
        plugin settings and ``hermes plugins config local-attention-layer`` write here.
     2. ``local_attention_layer``: a section of its own in config.yaml.
-    3. ``ctx_hop``: that section's name through 0.2.0.
+    3. ``LEGACY_CONFIG_SECTION``: the section's name through 0.2.0 (see legacy.py).
     """
     if not isinstance(raw_config, Mapping):
         return []
@@ -161,7 +161,8 @@ def effective_settings(raw_config: Optional[Mapping[str, Any]]) -> dict[str, Any
     """Every setting, each read from the first source that sets it. A key set to null counts as unset.
 
     Read key by key, so a setting changed in one place never drops the others: a profile whose
-    ``ctx_hop.mode`` is ``active`` stays active when its overlap budget is changed in the settings editor.
+    ``local_attention_layer.mode`` is ``active`` stays active when its overlap budget is changed in the
+    settings editor.
     """
     merged: dict[str, Any] = {}
     for _path, mapping in reversed(settings_sources(raw_config)):
@@ -169,8 +170,8 @@ def effective_settings(raw_config: Optional[Mapping[str, Any]]) -> dict[str, Any
     return merged
 
 
-def parse_hop_config(raw_config: Optional[Mapping[str, Any]]) -> HopConfig:
-    """Build a HopConfig from an already-loaded config mapping."""
+def parse_slide_config(raw_config: Optional[Mapping[str, Any]]) -> SlideConfig:
+    """Build a SlideConfig from an already-loaded config mapping."""
     section = effective_settings(raw_config)
     mode = normalize_mode(section.get("mode"), default="dry_run")
     ratio_num = _as_positive_int(section.get("ratio_num"), 4, minimum=1)
@@ -181,7 +182,7 @@ def parse_hop_config(raw_config: Optional[Mapping[str, Any]]) -> HopConfig:
     overlap_max_fraction = _as_fraction(section.get("overlap_max_fraction"), 0.25)
     tool_stub_threshold_tokens = _as_positive_int(section.get("tool_stub_threshold_tokens"), 500, minimum=50)
     log_max_bytes = _as_positive_int(section.get("log_max_bytes"), DEFAULT_LOG_MAX_BYTES, minimum=64 * 1024)
-    return HopConfig(
+    return SlideConfig(
         mode=mode,
         ratio_num=ratio_num,
         ratio_den=ratio_den,
@@ -192,8 +193,8 @@ def parse_hop_config(raw_config: Optional[Mapping[str, Any]]) -> HopConfig:
     )
 
 
-def load_hop_config(hermes_home: Optional[Path | str] = None) -> HopConfig:
-    """Load HopConfig from ``<hermes_home>/config.yaml``, falling back cleanly to defaults."""
+def load_slide_config(hermes_home: Optional[Path | str] = None) -> SlideConfig:
+    """Load SlideConfig from ``<hermes_home>/config.yaml``, falling back cleanly to defaults."""
     home = resolve_hermes_home(hermes_home)
     data = _load_yaml_dict(home / "config.yaml")
-    return parse_hop_config(data)
+    return parse_slide_config(data)

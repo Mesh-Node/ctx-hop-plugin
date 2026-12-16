@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from ctx_hop_plugin.config import HopConfig
-from ctx_hop_plugin.frame import (
+from local_attention_layer.config import SlideConfig
+from local_attention_layer.frame import (
     HEADER_PREFIX,
     MAX_DROPPED_TOOL_REFS,
     STUB_PREFIX,
@@ -26,7 +26,7 @@ from ctx_hop_plugin.frame import (
     split_system_and_body,
     stub_for,
 )
-from ctx_hop_plugin.metrics import estimate_messages_tokens
+from local_attention_layer.metrics import estimate_messages_tokens
 
 
 def _aligned(kit, stored, prefill=()):
@@ -64,7 +64,7 @@ def test_grouping_never_splits_a_tool_call_from_its_results(kit):
 
 
 def test_overlap_budget_scales_with_the_window():
-    cfg = HopConfig(overlap_max_tokens=20_000, overlap_max_fraction=0.25)
+    cfg = SlideConfig(overlap_max_tokens=20_000, overlap_max_fraction=0.25)
     assert overlap_budget_tokens(65_536, cfg) == 16_384
     assert overlap_budget_tokens(1_000_000, cfg) == 20_000
     assert overlap_budget_tokens(8_192, cfg) == 2_048
@@ -73,7 +73,7 @@ def test_overlap_budget_scales_with_the_window():
 def test_cut_keeps_a_carried_tail_inside_the_budget_and_drops_the_rest(kit):
     stored = kit.history(120)
     _system, rows, _ = _aligned(kit, stored)
-    cfg = HopConfig(mode="active")
+    cfg = SlideConfig(mode="active")
     plan = plan_slide(rows, head=0, prev_cursor_idx=None, context_length=65_536, cfg=cfg, session_id="s")
     assert plan.cursor_idx > 0, "a 120-turn history cannot fit a 16k carried tail"
     assert plan.carried_tokens <= overlap_budget_tokens(65_536, cfg)
@@ -88,7 +88,7 @@ def test_cut_keeps_a_carried_tail_inside_the_budget_and_drops_the_rest(kit):
 def test_cut_made_mid_turn_leaves_the_newest_tool_group_out_of_the_carried_tail(kit):
     stored = kit.history(4) + [kit.row("user", "ask now: read the next two files please")] + kit.tool_step("a") + kit.tool_step("b")
     _system, rows, _ = _aligned(kit, stored)
-    cfg = HopConfig(mode="active")
+    cfg = SlideConfig(mode="active")
     plan = plan_slide(rows, head=0, prev_cursor_idx=None, context_length=65_536, cfg=cfg, session_id="s")
     assert rows[-1].msg["role"] == "tool"
     assert plan.boundary_idx == len(rows) - 3  # the result of step "a"; step "b" is live work
@@ -109,7 +109,7 @@ def test_parallel_tool_calls_stay_one_group_through_alignment_and_the_cut(kit):
     assert stats["mapped"] == len(stored) and stats["stored_skipped"] == 0
     assert group_ranges(rows)[-1] == (len(rows) - 4, len(rows))
 
-    cfg = HopConfig(mode="active")
+    cfg = SlideConfig(mode="active")
     plan = plan_slide(rows, head=0, prev_cursor_idx=None, context_length=65_536, cfg=cfg, session_id="s")
     assert plan.boundary_idx == len(rows) - 5, "all three in-flight results are live work"
     frame = build_frame([], rows, head=0, cursor_idx=plan.cursor_idx, boundary_idx=plan.boundary_idx,
@@ -127,7 +127,7 @@ def test_parallel_tool_calls_stay_one_group_through_alignment_and_the_cut(kit):
 def test_cursor_never_moves_backward(kit):
     stored = kit.history(6)
     _system, rows, _ = _aligned(kit, stored)
-    cfg = HopConfig(mode="active")
+    cfg = SlideConfig(mode="active")
     plan = plan_slide(rows, head=0, prev_cursor_idx=16, context_length=65_536, cfg=cfg, session_id="s")
     assert plan.cursor_idx >= 16
 
@@ -164,7 +164,7 @@ def test_collect_dropped_tools_bounds_and_renders_into_header(kit):
 
     header = render_header(
         session_id="s-drop",
-        profile="hop64",
+        profile="work",
         slide_count=1,
         peak_tokens=55_847,
         context_length=65_536,
@@ -181,24 +181,24 @@ def test_collect_dropped_tools_bounds_and_renders_into_header(kit):
     assert "offset=next_offset" in header
     assert "session_search" not in header
     assert f"the {cursor_idx} message(s) before this frame stay verbatim on disk" in header
-    assert "ctx-hop stub" not in header and "stubs" not in header
+    assert "slide stub" not in header and "stubs" not in header
 
     both = render_header(
-        session_id="s-both", profile="hop64", slide_count=1, peak_tokens=55_000,
+        session_id="s-both", profile="work", slide_count=1, peak_tokens=55_000,
         context_length=65_536, task="Task", cont="Cont", dropped_count=5, stubbed_count=2,
     )
-    assert "the 5 message(s) before this frame, and the 2 tool result(s) shown as ctx-hop stubs, stay verbatim on disk" in both
+    assert "the 5 message(s) before this frame, and the 2 tool result(s) shown as slide stubs, stay verbatim on disk" in both
 
     only_stubs = render_header(
-        session_id="s-stubs", profile="hop64", slide_count=1, peak_tokens=55_000,
+        session_id="s-stubs", profile="work", slide_count=1, peak_tokens=55_000,
         context_length=65_536, task="Task", cont="Cont", dropped_count=0, stubbed_count=2,
     )
-    assert "History: the 2 tool result(s) shown as ctx-hop stubs stay verbatim on disk" in only_stubs
+    assert "History: the 2 tool result(s) shown as slide stubs stay verbatim on disk" in only_stubs
     assert count_carried_stubs(rows, cursor_idx=cursor_idx, boundary_idx=len(rows) - 1,
                                session_id="s-drop", threshold_tokens=500) >= 0
 
-    tail = emergency_tail(kit.request(stored), context_length=65_536, cfg=HopConfig(mode="active"),
-                          session_id="s-drop", profile="hop64", reason="test")
+    tail = emergency_tail(kit.request(stored), context_length=65_536, cfg=SlideConfig(mode="active"),
+                          session_id="s-drop", profile="work", reason="test")
     assert "session_search" not in tail[1]["content"]
     assert "offset=next_offset" in tail[1]["content"]
 
@@ -231,25 +231,25 @@ def test_task_is_the_last_real_request_and_continue_is_the_models_last_text(kit)
     _system, rows, _ = _aligned(kit, stored)
     assert pick_task(rows) == "Refactor the gateway restart path so the receipt is written first."
     assert pick_continue(rows) == "I mapped the restart path; the receipt write is next."
-    header = render_header(session_id="s9", profile="hop64", slide_count=2, peak_tokens=53_000,
+    header = render_header(session_id="s9", profile="work", slide_count=2, peak_tokens=53_000,
                            context_length=65_536, task=pick_task(rows), cont=pick_continue(rows), dropped_count=40)
     assert header.startswith(HEADER_PREFIX + " #2 | cut at 53,000 of 65,536 tokens]")
-    assert "@session:hop64/s9" in header and 'hop_fetch(session_id="s9"' in header
+    assert "@session:work/s9" in header and 'slide_fetch(session_id="s9"' in header
     assert "Task: Refactor the gateway" in header and "Continue: I mapped" in header
 
 
 def test_emergency_tail_is_bounded_and_needs_no_ids(kit):
     stored = kit.history(60)
     request = kit.request(stored) + [{"role": "user", "content": "newest question"}]
-    out = emergency_tail(request, context_length=65_536, cfg=HopConfig(mode="active"),
+    out = emergency_tail(request, context_length=65_536, cfg=SlideConfig(mode="active"),
                          session_id="s", profile="default", reason="RuntimeError: database is locked")
     assert out[0]["role"] == "system" and out[1]["content"].startswith(HEADER_PREFIX + " | emergency tail]")
     assert out[2]["role"] != "tool" and out[-1]["content"] == "newest question"
-    assert estimate_messages_tokens(out) <= overlap_budget_tokens(65_536, HopConfig())
+    assert estimate_messages_tokens(out) <= overlap_budget_tokens(65_536, SlideConfig())
     assert estimate_messages_tokens(out) < estimate_messages_tokens(request) / 4
     # A single oversized newest group is still sent whole: the newest message is never dropped.
     huge = [dict(Kit_SYSTEM), {"role": "user", "content": "z" * 400_000}]
-    assert emergency_tail(huge, context_length=65_536, cfg=HopConfig(), session_id="s", profile="p", reason="x")[-1] is huge[-1]
+    assert emergency_tail(huge, context_length=65_536, cfg=SlideConfig(), session_id="s", profile="p", reason="x")[-1] is huge[-1]
 
 
 Kit_SYSTEM = {"role": "system", "content": "System prompt"}

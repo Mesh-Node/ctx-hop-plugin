@@ -33,7 +33,7 @@ def test_real_hermes_loads_context_engine_from_symlink_and_clones(kit):
     clone = engine.clone_for_agent()
     assert clone is not engine
     assert clone.name == "local-attention-layer"
-    clone.update_model("hop64:latest", 65_536)
+    clone.update_model("work:latest", 65_536)
     assert clone.context_length == 65_536
     assert clone.threshold_tokens == THRESHOLD_64K
 
@@ -114,14 +114,14 @@ def test_d1_gateway_tail_only_history_keeps_the_frame(kit):
 
 
 def test_d1_lost_cursor_cuts_a_new_frame_instead_of_sending_everything(kit):
-    from ctx_hop_plugin.state import HopStateStore
+    from local_attention_layer.state import SlideStateStore
 
     engine = kit.engine()
     stored = kit.history(200)
     kit.slide(engine, stored)
     state = kit.state()
     state.cursor_uid, state.cursor_row_id = "f" * 32, None  # a row this transcript no longer has
-    HopStateStore(kit.home).upsert(state)
+    SlideStateStore(kit.home).upsert(state)
 
     request, out = kit.send(engine, stored)
     assert len(out) < len(request) / 2
@@ -194,8 +194,8 @@ def test_d3_second_cut_stubs_what_was_live_and_moves_the_cursor_forward(kit):
     _request, out = kit.send(engine, stored)
     state = kit.state()
     assert state.slide_count == 2 and state.cursor_row_id > first_cursor
-    assert "attention frame #2" in out[1]["content"]
-    assert all(m["content"].startswith("[ctx-hop stub:") for m in out if m.get("role") == "tool")
+    assert out[1]["content"].startswith("[slide frame #2 |")
+    assert all(m["content"].startswith("[slide stub:") for m in out if m.get("role") == "tool")
 
 
 # --------------------------------------------------------------------------- defect 4: fail-open
@@ -219,7 +219,7 @@ def test_d4_store_failure_after_a_cut_still_sends_the_frame(kit):
 
 
 def test_d4_unreadable_store_with_no_known_frame_sends_a_bounded_tail(kit):
-    from ctx_hop_plugin.metrics import estimate_messages_tokens
+    from local_attention_layer.metrics import estimate_messages_tokens
 
     stored = kit.history(200)
     kit.write_config("active")
@@ -234,7 +234,7 @@ def test_d4_unreadable_store_with_no_known_frame_sends_a_bounded_tail(kit):
     engine._cached_state = None  # nothing was read before the store went away
     request, out = kit.send(engine, stored)
     assert estimate_messages_tokens(request) > THRESHOLD_64K
-    assert out is not request and out[1]["content"].startswith("[ctx-hop attention frame | emergency tail]")
+    assert out is not request and out[1]["content"].startswith("[slide frame | emergency tail]")
     assert estimate_messages_tokens(out) < 17_000 and out[-1] == request[-1]
     error = kit.events("select_error")[-1]
     assert error["emergency_tail"] is True and "database is locked" in error["error"]
@@ -426,10 +426,10 @@ def test_dry_run_leaves_requests_alone_and_cuts_the_shadow_frame_once(kit):
     usage = kit.events("usage")[-1]
     assert usage["prompt_tokens"] == 58_500 and usage["frame_prompt_tokens"] < usage["prompt_tokens"] / 2
 
-    # /hop active switches this session; the live frame starts clean.
-    from ctx_hop_plugin.commands import handle_hop_command
+    # /slide active switches this session; the live frame starts clean.
+    from local_attention_layer.commands import handle_slide_command
 
-    assert "active" in handle_hop_command("active", session_id="s1", hermes_home=kit.home)
+    assert "active" in handle_slide_command("active", session_id="s1", hermes_home=kit.home)
     request, out = kit.send(engine, stored)
     assert out is request
     kit.respond(engine, 60_000)
@@ -440,9 +440,9 @@ def test_dry_run_leaves_requests_alone_and_cuts_the_shadow_frame_once(kit):
 # --------------------------------------------------------------------------- tool, commands, dashboard, installer
 
 
-def test_hop_fetch_tool_and_slash_commands(tmp_path):
-    from ctx_hop_plugin.commands import handle_hop_command
-    from ctx_hop_plugin.engine import CtxHopEngine
+def test_slide_fetch_tool_and_slash_commands(tmp_path):
+    from local_attention_layer.commands import handle_slide_command
+    from local_attention_layer.engine import SlideEngine
 
     @dataclass
     class FakeRow:
@@ -465,22 +465,22 @@ def test_hop_fetch_tool_and_slash_commands(tmp_path):
         messages=SimpleNamespace(read_transcript=lambda sid, req: rows),
     )
 
-    engine = CtxHopEngine(hermes_home=tmp_path)
+    engine = SlideEngine(hermes_home=tmp_path)
     engine.bind_session_state(None, "sess-fetch", persistence=persistence)
-    res_uid = json.loads(engine.handle_tool_call("hop_fetch", {"message_uid": _uid(2), "around": 1}))
+    res_uid = json.loads(engine.handle_tool_call("slide_fetch", {"message_uid": _uid(2), "around": 1}))
     assert res_uid["success"] is True
     assert len(res_uid["rows"]) == 3
     assert res_uid["rows"][1]["content"] == "SECRET_LINE_FROM_ROW_2"
     assert res_uid["rows"][1]["is_target"] is True
 
-    res_row = json.loads(engine.handle_tool_call("hop_fetch", {"row_id": 2}))
+    res_row = json.loads(engine.handle_tool_call("slide_fetch", {"row_id": 2}))
     assert res_row["success"] is True
     assert res_row["rows"][0]["row_id"] == 2
 
-    bad = json.loads(engine.handle_tool_call("hop_fetch", {"row_id": "not-a-number"}))
+    bad = json.loads(engine.handle_tool_call("slide_fetch", {"row_id": "not-a-number"}))
     assert bad["success"] is False
 
-    # Paginate a 29k-char result with the default max_chars=12000 and verify frames.jsonl hop_fetch logs.
+    # Paginate a 29k-char result with the default max_chars=12000 and verify frames.jsonl slide_fetch logs.
     big_content = ("A" * 13_500) + "SECRET-MARKER-PAGE-2" + ("Z" * 15_500)
     paged_rows = (
         FakeRow(10, _uid(10), "user", None, "read big file"),
@@ -491,41 +491,41 @@ def test_hop_fetch_tool_and_slash_commands(tmp_path):
         messages=SimpleNamespace(read_transcript=lambda sid, req: paged_rows),
     )
     engine.bind_session_state(None, "sess-page", persistence=paged_persistence)
-    p1 = json.loads(engine.handle_tool_call("hop_fetch", {"message_uid": _uid(11)}))
+    p1 = json.loads(engine.handle_tool_call("slide_fetch", {"message_uid": _uid(11)}))
     assert p1["success"] is True and p1["offset"] == 0 and p1["max_chars"] == 12_000
     assert p1["truncated"] is True and p1["next_offset"] == 12_000
     assert "offset=12000" in p1["rows"][0]["content"]
     assert "SECRET-MARKER-PAGE-2" not in p1["rows"][0]["content"]
 
-    p2 = json.loads(engine.handle_tool_call("hop_fetch", {"message_uid": _uid(11), "offset": p1["next_offset"]}))
+    p2 = json.loads(engine.handle_tool_call("slide_fetch", {"message_uid": _uid(11), "offset": p1["next_offset"]}))
     assert p2["success"] is True and p2["offset"] == 12_000 and p2["next_offset"] == 24_000
     assert p2["truncated"] is True and "SECRET-MARKER-PAGE-2" in p2["rows"][0]["content"]
 
-    p3 = json.loads(engine.handle_tool_call("hop_fetch", {"message_uid": _uid(11), "offset": p2["next_offset"]}))
+    p3 = json.loads(engine.handle_tool_call("slide_fetch", {"message_uid": _uid(11), "offset": p2["next_offset"]}))
     assert p3["success"] is True and p3["offset"] == 24_000
     assert p3["truncated"] is False and p3["next_offset"] is None
 
-    eof = json.loads(engine.handle_tool_call("hop_fetch", {"message_uid": _uid(11), "offset": 999_999}))
+    eof = json.loads(engine.handle_tool_call("slide_fetch", {"message_uid": _uid(11), "offset": 999_999}))
     assert eof["success"] is True and eof["offset"] == len(big_content)
     assert eof["rows"][0]["returned_chars"] == 0 and eof["truncated"] is False
 
-    neg = json.loads(engine.handle_tool_call("hop_fetch", {"message_uid": _uid(11), "offset": -5}))
+    neg = json.loads(engine.handle_tool_call("slide_fetch", {"message_uid": _uid(11), "offset": -5}))
     assert neg["success"] is False
-    bad_bool = json.loads(engine.handle_tool_call("hop_fetch", {"message_uid": _uid(11), "offset": True}))
+    bad_bool = json.loads(engine.handle_tool_call("slide_fetch", {"message_uid": _uid(11), "offset": True}))
     assert bad_bool["success"] is False
 
     fetch_logs = [
         e for e in engine._frame_log.read_recent(limit=50, session_id="sess-page")
-        if e.get("event") == "hop_fetch"
+        if e.get("event") == "slide_fetch"
     ]
     assert len(fetch_logs) == 6
     ok_offsets = sorted(e["offset"] for e in fetch_logs if e.get("success"))
     assert ok_offsets == [0, 12_000, 24_000, len(big_content)]
 
-    # /hop slide + status + reset
-    assert "armed one shadow slide" in handle_hop_command("slide", session_id="sess-fetch", hermes_home=tmp_path)
-    assert "mode=dry_run" in handle_hop_command("status", session_id="sess-fetch", hermes_home=tmp_path)
-    assert "cleared cursor" in handle_hop_command("reset", session_id="sess-fetch", hermes_home=tmp_path)
+    # /slide now + status + reset
+    assert "armed one shadow slide" in handle_slide_command("now", session_id="sess-fetch", hermes_home=tmp_path)
+    assert "mode=dry_run" in handle_slide_command("status", session_id="sess-fetch", hermes_home=tmp_path)
+    assert "cleared cursor" in handle_slide_command("reset", session_id="sess-fetch", hermes_home=tmp_path)
 
 
 def test_dropped_tool_uids_are_indexed_in_stored_header_and_prefix_stays_stable(kit):
@@ -557,49 +557,49 @@ def test_dropped_tool_uids_are_indexed_in_stored_header_and_prefix_stays_stable(
         assert "header_text" not in last_ev
 
 
-def test_hop_command_is_registered_by_hermes_once_the_plugin_is_enabled(kit):
+def test_slide_command_is_registered_by_hermes_once_the_plugin_is_enabled(kit):
     from hermes_cli import plugins as hermes_plugins
 
     kit.write_config("dry_run")
     hermes_plugins.discover_plugins(force=True)
-    assert "hop" not in hermes_plugins.get_plugin_commands(), "context.engine alone does not register /hop"
+    assert "slide" not in hermes_plugins.get_plugin_commands(), "context.engine alone does not register /slide"
 
     with (kit.home / "config.yaml").open("a", encoding="utf-8") as fh:
         fh.write("plugins:\n  enabled:\n    - local-attention-layer\n")
     hermes_plugins.discover_plugins(force=True)
-    assert "hop" in hermes_plugins.get_plugin_commands()
+    assert "slide" in hermes_plugins.get_plugin_commands()
     assert hermes_plugins.get_plugin_context_engine().name == "local-attention-layer"
 
 
 def test_home_resolution_follows_the_profile_hermes_has_bound(tmp_path, monkeypatch):
     import hermes_constants
 
-    from ctx_hop_plugin.commands import handle_hop_command
-    from ctx_hop_plugin.config import resolve_hermes_home
-    from ctx_hop_plugin.state import HopStateStore
+    from local_attention_layer.commands import handle_slide_command
+    from local_attention_layer.config import resolve_hermes_home
+    from local_attention_layer.state import SlideStateStore
 
     root = tmp_path / "root"
-    hop64 = root / "profiles" / "hop64"
-    hop64.mkdir(parents=True)
+    work = root / "profiles" / "work"
+    work.mkdir(parents=True)
     monkeypatch.setenv("HERMES_HOME", str(root))  # the profile the gateway was launched under
     assert resolve_hermes_home() == root.resolve()
 
     # One gateway serves every profile; the turn's profile is a context-local override.
-    monkeypatch.setattr(hermes_constants, "get_hermes_home_override", lambda: str(hop64))
-    assert resolve_hermes_home() == hop64.resolve()
+    monkeypatch.setattr(hermes_constants, "get_hermes_home_override", lambda: str(work))
+    assert resolve_hermes_home() == work.resolve()
     monkeypatch.setattr(hermes_constants, "get_hermes_home_override", lambda: None)
 
     # A command that arrives with no profile bound still finds the session's own store.
-    HopStateStore(hop64).get_or_create("sess-hop64", profile="hop64")
-    assert "switched to active" in handle_hop_command("active", session_id="sess-hop64")
-    assert HopStateStore(hop64).get("sess-hop64").mode_override == "active"
-    assert HopStateStore(root).get("sess-hop64") is None, "the launch profile's store must not gain the session"
+    SlideStateStore(work).get_or_create("sess-work", profile="work")
+    assert "switched to active" in handle_slide_command("active", session_id="sess-work")
+    assert SlideStateStore(work).get("sess-work").mode_override == "active"
+    assert SlideStateStore(root).get("sess-work") is None, "the launch profile's store must not gain the session"
 
 
 def test_state_store_adds_new_columns_to_a_store_written_by_version_0_1(tmp_path):
     import sqlite3
 
-    from ctx_hop_plugin.state import HopStateStore
+    from local_attention_layer.state import SlideStateStore
 
     data_dir = tmp_path / "local-attention-layer"
     data_dir.mkdir()
@@ -613,7 +613,7 @@ def test_state_store_adds_new_columns_to_a_store_written_by_version_0_1(tmp_path
     conn.commit()
     conn.close()
 
-    store = HopStateStore(tmp_path)
+    store = SlideStateStore(tmp_path)
     old = store.get("old")
     assert old.cursor_uid == "abc" and old.slide_count == 3 and old.header_text is None and old.boundary_uid is None
     old.header_text, old.boundary_uid = "H", "b" * 32
@@ -637,7 +637,7 @@ def test_desktop_reconcile_and_dashboard_plugin_api(tmp_path, monkeypatch):
     assert marker.is_file()
 
     # Load dashboard/plugin_api.py exactly as Hermes does and test FastAPI routes
-    spec = importlib.util.spec_from_file_location("ctx_hop_api_test", REPO_ROOT / "dashboard" / "plugin_api.py")
+    spec = importlib.util.spec_from_file_location("local_attention_layer_api_test", REPO_ROOT / "dashboard" / "plugin_api.py")
     assert spec is not None and spec.loader is not None
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
@@ -658,9 +658,14 @@ def test_desktop_reconcile_and_dashboard_plugin_api(tmp_path, monkeypatch):
     assert r_slide.status_code == 200
     assert r_slide.json()["session"]["pending_slide"] is True
 
+    # A line 0.3.x logged keeps its old event name on disk; the route lists it by today's name.
+    from local_attention_layer.state import FrameLogger
+
+    FrameLogger(hermes_home).append({"event": "hop_fetch", "session_id": "s1", "success": True})
     r_frames = client.get("/api/plugins/local-attention-layer/frames", params={"session_id": "s1"})
     assert r_frames.status_code == 200
-    assert isinstance(r_frames.json()["frames"], list)
+    events = [f["event"] for f in r_frames.json()["frames"]]
+    assert "slide_fetch" in events and "hop_fetch" not in events
 
     r_reset = client.post("/api/plugins/local-attention-layer/reset", json={"session_id": "s1"})
     assert r_reset.status_code == 200
@@ -674,36 +679,36 @@ def test_desktop_reconcile_and_dashboard_plugin_api(tmp_path, monkeypatch):
 
 def test_install_sh_against_scratch_hermes_home(tmp_path, hermes_standin):
     scratch_home = tmp_path / "scratch-hermes"
-    (scratch_home / "profiles" / "hop64").mkdir(parents=True)
-    (scratch_home / "profiles" / "hop64" / "config.yaml").write_text(
-        "model:\n  default: hop64:latest\ncompression:\n  enabled: true\n",
+    (scratch_home / "profiles" / "work").mkdir(parents=True)
+    (scratch_home / "profiles" / "work" / "config.yaml").write_text(
+        "model:\n  default: work:latest\ncompression:\n  enabled: true\n",
         encoding="utf-8",
     )
     env = {**os.environ, "HERMES_HOME": str(scratch_home), **hermes_standin.env}
 
     res_install = subprocess.run(
-        ["bash", str(REPO_ROOT / "install.sh"), "--profile", "hop64", "--apply-config", "--mode", "dry_run"],
+        ["bash", str(REPO_ROOT / "install.sh"), "--profile", "work", "--apply-config", "--mode", "dry_run"],
         env=env,
         capture_output=True,
         text=True,
         check=True,
     )
     assert "Installed symlink" in res_install.stdout
-    assert (scratch_home / "profiles" / "hop64" / "plugins" / "local-attention-layer").is_symlink()
-    backups = list((scratch_home / "profiles" / "hop64").glob("config.yaml.bak-local-attention-layer-*"))
+    assert (scratch_home / "profiles" / "work" / "plugins" / "local-attention-layer").is_symlink()
+    backups = list((scratch_home / "profiles" / "work").glob("config.yaml.bak-local-attention-layer-*"))
     assert len(backups) == 1
 
     import yaml
 
-    cfg = yaml.safe_load((scratch_home / "profiles" / "hop64" / "config.yaml").read_text(encoding="utf-8"))
+    cfg = yaml.safe_load((scratch_home / "profiles" / "work" / "config.yaml").read_text(encoding="utf-8"))
     assert cfg["context"]["engine"] == "local-attention-layer"
     assert cfg["compression"]["enabled"] is False
     assert cfg["plugins"]["entries"]["local-attention-layer"]["settings"]["mode"] == "dry_run"
-    assert cfg["model"]["default"] == "hop64:latest", "keys install.sh does not own are left as they were"
-    assert hermes_standin.changes() == hermes_standin.expected("dry_run"), "/hop is only registered for an enabled plugin"
+    assert cfg["model"]["default"] == "work:latest", "keys install.sh does not own are left as they were"
+    assert hermes_standin.changes() == hermes_standin.expected("dry_run"), "/slide is only registered for an enabled plugin"
 
     res_status = subprocess.run(
-        ["bash", str(REPO_ROOT / "install.sh"), "--profile", "hop64", "--status"],
+        ["bash", str(REPO_ROOT / "install.sh"), "--profile", "work", "--status"],
         env=env,
         capture_output=True,
         text=True,
@@ -712,14 +717,14 @@ def test_install_sh_against_scratch_hermes_home(tmp_path, hermes_standin):
     assert "context.engine='local-attention-layer'" in res_status.stdout
 
     res_uninst = subprocess.run(
-        ["bash", str(REPO_ROOT / "install.sh"), "--profile", "hop64", "--uninstall"],
+        ["bash", str(REPO_ROOT / "install.sh"), "--profile", "work", "--uninstall"],
         env=env,
         capture_output=True,
         text=True,
         check=True,
     )
     assert "Removed symlink" in res_uninst.stdout
-    assert not (scratch_home / "profiles" / "hop64" / "plugins" / "local-attention-layer").exists()
+    assert not (scratch_home / "profiles" / "work" / "plugins" / "local-attention-layer").exists()
 
 
 # --------------------------------------------------------------------------- the real turn loop

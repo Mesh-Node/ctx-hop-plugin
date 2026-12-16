@@ -20,7 +20,7 @@ NAME = "local-attention-layer"
 ORIGINAL = """\
 # Top comment: keep me.
 model:
-  default: hop64:latest   # trailing comment on model
+  default: work:latest   # trailing comment on model
   provider: custom
 context:
   engine: compressor       # install.sh changes this value
@@ -80,7 +80,7 @@ def test_apply_config_changes_only_its_own_keys(tmp_path, hermes_standin):
     assert "some-other-plugin" in cfg["plugins"]["enabled"]
     assert cfg["ctx_hop"] == {"mode": "dry_run", "overlap_max_tokens": 12000}
     assert cfg["display"] == {"personality": "kawaii"}
-    assert cfg["model"] == {"default": "hop64:latest", "provider": "custom"}
+    assert cfg["model"] == {"default": "work:latest", "provider": "custom"}
 
     backups = list(home.glob(f"config.yaml.bak-{NAME}-*"))
     assert len(backups) == 1 and backups[0].read_text(encoding="utf-8") == ORIGINAL

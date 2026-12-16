@@ -2,13 +2,13 @@
 
 Signed GarageAGI.
 
-A sliding attention window for Hermes 1.0.0 and later, packaged as one plugin: a `ContextEngine`, the `/hop` slash command, a dashboard API (`dashboard/plugin_api.py`) and a Desktop status chip with a Hop Window (`desktop/plugin.js`). It uses documented plugin hooks only, so `hermes update` leaves it in place.
+A sliding attention window for Hermes 1.0.0 and later, packaged as one plugin: a `ContextEngine`, the `/slide` slash command, a dashboard API (`dashboard/plugin_api.py`) and a Desktop status chip with a Slide Window (`desktop/plugin.js`). It uses documented plugin hooks only, so `hermes update` leaves it in place.
 
 The transcript on disk is the memory. The request Hermes sends is the attention frame. This plugin never rewrites the transcript; it chooses which stored rows each request carries.
 
 Local means the decision and the cut both run on the machine Hermes runs on. No model is asked and no network call is made.
 
-The plugin was named ctx-hop through version 0.2.0. ctx-hop is still the name of the protocol it implements, which is why the command is `/hop`, the tool is `hop_fetch`, and the markers inside a frame read `[ctx-hop attention frame` and `[ctx-hop stub:`. See [Upgrading from ctx-hop](#upgrading-from-ctx-hop).
+The protocol it implements is called slide: the command is `/slide`, the tool is `slide_fetch`, and the markers inside a frame read `[slide frame` and `[slide stub:`. Earlier versions used other names; see [Upgrading from an earlier version](#upgrading-from-an-earlier-version).
 
 ## How it works
 
@@ -23,7 +23,7 @@ The plugin was named ctx-hop through version 0.2.0. ctx-hop is still the name of
 1. **Trigger.** After every provider response, `update_from_response()` compares the peak billed `prompt_tokens` with the window: `peak * 5 > context_length * 4`. Exactly 80% stays under. A reading the request cannot explain is held for one call; a reading that suggests the provider cut the prompt is logged.
 2. **Cut.** The next `select_context()` call picks a new cursor and boundary. It walks back from the newest row, pricing large tool results as stubs, until `min(overlap_max_tokens, overlap_max_fraction * context_length)` is spent (16,384 tokens on a 65,536 window). A request that ends on tool results is mid-turn: that newest tool group is live work and stays verbatim.
 3. **Replay.** Every later request is system prompt, header, carried tail, live work. Between two cuts the request only grows at its end, so the provider's prompt cache keeps its prefix.
-4. **Reach back.** `hop_fetch(session_id, message_uid)` reads the exact stored row. The header and every stub name it.
+4. **Reach back.** `slide_fetch(session_id, message_uid)` reads the exact stored row. The header and every stub name it.
 5. **Faults.** If the frame cannot be built, the engine sends a bounded tail (system prompt plus the newest whole groups inside the overlap budget). A fault never sends the full transcript once a session has been cut.
 6. **Dry run.** `mode: dry_run` computes and logs the same frame in a separate shadow state and returns the request unchanged.
 
@@ -37,7 +37,7 @@ context:
 compression:
   enabled: false                    # nothing is summarized; the frame is the only shrink
 plugins:
-  enabled: [local-attention-layer]  # registers /hop and the dashboard routes
+  enabled: [local-attention-layer]  # registers /slide and the dashboard routes
   entries:
     local-attention-layer:
       settings:
@@ -55,7 +55,7 @@ hermes config set plugins.entries.local-attention-layer.settings.mode dry_run
 
 Each command changes its own key and keeps the rest of the file, comments included.
 
-`hop_fetch` is offered to the model only on platforms whose toolset list includes `context_engine` (`platform_toolsets` in `config.yaml`).
+`slide_fetch` is offered to the model only on platforms whose toolset list includes `context_engine` (`platform_toolsets` in `config.yaml`).
 
 ### Settings
 
@@ -71,25 +71,25 @@ Each setting is read from the first of these places that sets it:
 
 1. `plugins.entries.local-attention-layer.settings`, where Hermes keeps plugin settings. The Desktop plugin settings and `hermes plugins config local-attention-layer` write here.
 2. `local_attention_layer:`, a section of its own. `hermes config set local_attention_layer.mode active` writes here.
-3. `ctx_hop:`, that section's name through 0.2.0.
+3. The section an install from before 0.3.0 used, which is still read (see [Upgrading](#upgrading-from-an-earlier-version)).
 
 They are read setting by setting, so changing one in the editor leaves the others where they were set. Hermes's settings editor shows only what was set through it: a mode set in a section shows there as the default.
 
-## Quick start (dry run on `hop64`)
+## Quick start (dry run on a `work` profile)
 
 ```bash
-./install.sh --profile hop64 --apply-config --mode dry_run   # symlink + config, with a timestamped backup
-./install.sh --profile hop64 --status
-tail -f ~/.hermes/profiles/hop64/local-attention-layer/frames.jsonl
+./install.sh --profile work --apply-config --mode dry_run   # symlink + config, with a timestamped backup
+./install.sh --profile work --status
+tail -f ~/.hermes/profiles/work/local-attention-layer/frames.jsonl
 ```
 
 The gateway reads plugins and config at start, so a running gateway needs a restart to pick the plugin up.
 
-In chat, `/hop`:
-- `/hop status` shows mode, peak tokens against the 80% line, cursor and any truncation warning
-- `/hop active` and `/hop dry-run` switch the current session
-- `/hop slide` arms a cut for the next provider call
-- `/hop reset` clears the session's frame and counters
+In chat, `/slide`:
+- `/slide status` shows mode, peak tokens against the 80% line, cursor and any truncation warning
+- `/slide active` and `/slide dry-run` switch the current session
+- `/slide now` arms a cut for the next provider call
+- `/slide reset` clears the session's frame and counters
 
 A manual `/compress` (and the desktop's `/new` inside a Bot Chat, which Hermes turns into a compress) arms a cut and leaves the transcript as it is.
 
@@ -107,9 +107,9 @@ In `align`, `mapped` should equal `request_rows` minus any prefill rows, and `un
 
 ## In the Desktop app
 
-The engine runs in the gateway, so the Desktop app is only a view of it. The status-bar chip reads `Hop <fill>%` for the focused chat, with the slide count and `ACT` or `DRY` once the engine has seen the session. Click the chip, or run **Local Attention Layer: Open Hop Window** from the command palette, to open the Hop Window: fill against the window, the cut line, the cursor, the recent frame log, and buttons to switch the chat's mode or arm one slide for the next call.
+The engine runs in the gateway, so the Desktop app is only a view of it. The status-bar chip reads `Slide <fill>%` for the focused chat, with the slide count and `ACT` or `DRY` once the engine has seen the session. Click the chip, or run **Local Attention Layer: Open Slide Window** from the command palette, to open the Slide Window: fill against the window, the cut line, the cursor, the recent frame log, and buttons to switch the chat's mode or arm one slide for the next call.
 
-Closing the Hop Window closes that tile only. The chip stays, and the engine keeps framing requests. A Desktop app without `host.openWorkspace` gets the Hop Window as a docked pane instead; there, closing the pane turns off the plugin's Desktop half, and Capabilities → Plugins turns it back on.
+Closing the Slide Window closes that tile only. The chip stays, and the engine keeps framing requests. A Desktop app without `host.openWorkspace` gets the Slide Window as a docked pane instead; there, closing the pane turns off the plugin's Desktop half, and Capabilities → Plugins turns it back on.
 
 After installing a new version, use Rescan in Capabilities → Plugins, or restart the app, so the app copies the new `desktop/` half.
 
@@ -128,7 +128,15 @@ Restart the gateway afterwards so it loads the plugin. Leave `mode` at `dry_run`
 
 What this plugin does on a machine: no network calls, no shell commands, no child processes, no credentials, no telemetry, no self-update. It reads the session transcript through the Hermes store and writes only `state.sqlite3` and `frames.jsonl` in its data folder, `<hermes_home>/local-attention-layer/`. `frames.jsonl` holds the frame header text, which quotes the start of the user's request. In `active` mode it changes which stored rows each outgoing request carries.
 
-## Upgrading from ctx-hop
+## Upgrading from an earlier version
+
+### From 0.3.x
+
+0.4.0 renamed the protocol from ctx-hop to slide. `/hop` is now `/slide` (`/hop slide` is `/slide now`), the tool `hop_fetch` is now `slide_fetch`, and the markers inside a frame read `[slide frame` and `[slide stub:`. Nothing is registered under the old names. Install the new commit and restart the gateway; no setting changes.
+
+A session cut under 0.3.x keeps its cursor. Its stored header is read in the new wording, so its next request changes in those words only, once. Lines already in `frames.jsonl` keep the event name `hop_fetch`; the Slide Window lists them as `slide_fetch`.
+
+### From 0.2.0 and earlier (ctx-hop)
 
 Versions through 0.2.0 were named ctx-hop: the plugin folder was `plugins/ctx-hop`, the engine was `context.engine: ctx-hop`, the settings sat under `ctx_hop:` and the data folder was `<hermes_home>/ctx-hop/`. From a normal terminal, once per profile (set `HERMES_HOME` for a profile other than the default):
 
@@ -156,15 +164,14 @@ cd ~/Projects/local-attention-layer
 ## Running tests
 
 ```bash
-./run_tests.sh                    # 68 tests, including two that drive a real AIAgent turn loop
+./run_tests.sh                    # the whole suite, including two that drive a real AIAgent turn loop
 ./run_tests.sh -k "d1_ or d4_"    # pytest arguments pass through
 ./run_tests.sh --e2e active 600   # the end-to-end script alone, with its request-by-request report
 ./run_tests.sh --e2e dry_run
 ```
 
-`run_tests.sh` unsets `HERMES_HOME`; every test builds a scratch home. `tests/e2e_wire.py` starts a local scripted model endpoint on a free port, runs real turns with the real store and the real `read_file` and `hop_fetch` tools, and checks what Hermes put on the wire. `tests/test_upgrade_from_ctx_hop.py` covers a home that began under the old name. `tests/test_settings_sources.py` saves settings with Hermes's own writer and reads them back through the engine. `tests/test_install_sh_config.py` runs `install.sh --apply-config` and checks that only its own keys change. The install.sh tests point it at `tests/hermes_cli_standin.py`, which runs Hermes's own `config get` and `config set` code and records `plugins enable`; `LAL_HERMES_REAL_ENABLE=1` runs Hermes's enable as well, and each scratch home then prepares Hermes's isolated runtime (about 700 MB).
+`run_tests.sh` unsets `HERMES_HOME`; every test builds a scratch home. `tests/e2e_wire.py` starts a local scripted model endpoint on a free port, runs real turns with the real store and the real `read_file` and `slide_fetch` tools, and checks what Hermes put on the wire. `tests/test_upgrade_from_earlier_versions.py` covers a home that began under an earlier version. `tests/test_settings_sources.py` saves settings with Hermes's own writer and reads them back through the engine. `tests/test_install_sh_config.py` runs `install.sh --apply-config` and checks that only its own keys change. The install.sh tests point it at `tests/hermes_cli_standin.py`, which runs Hermes's own `config get` and `config set` code and records `plugins enable`; `LAL_HERMES_REAL_ENABLE=1` runs Hermes's enable as well, and each scratch home then prepares Hermes's isolated runtime (about 700 MB).
 
-`docs/FIX-REPORT.md` records the defects found in version 0.1.0, the fixes in 0.2.0 and how to verify each. It uses the names the plugin had then.
 
 ## License
 

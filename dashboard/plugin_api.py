@@ -10,8 +10,8 @@ from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel
 
 _PLUGIN_ROOT = Path(__file__).resolve().parent.parent
-# Not the alias the plugin used while it was named ctx-hop: with both folders installed, a shared alias
-# would hand this API the other copy's modules.
+# An alias of its own: with an older copy of the plugin installed under another folder name, a shared
+# alias would hand this API that copy's modules.
 _PKG_ALIAS = "_local_attention_layer_plugin_pkg"
 
 
@@ -34,15 +34,17 @@ _pkg = _ensure_plugin_pkg()
 _config_mod = importlib.import_module(f"{_pkg}.config")
 _metrics_mod = importlib.import_module(f"{_pkg}.metrics")
 _state_mod = importlib.import_module(f"{_pkg}.state")
+_legacy_mod = importlib.import_module(f"{_pkg}.legacy")
 
-load_hop_config = _config_mod.load_hop_config
+load_slide_config = _config_mod.load_slide_config
 normalize_mode = _config_mod.normalize_mode
 profile_name_from_home = _config_mod.profile_name_from_home
 resolve_hermes_home = _config_mod.resolve_hermes_home
 VALID_MODES = _config_mod.VALID_MODES
 threshold_tokens_for = _metrics_mod.threshold_tokens_for
 FrameLogger = _state_mod.FrameLogger
-HopStateStore = _state_mod.HopStateStore
+SlideStateStore = _state_mod.SlideStateStore
+normalize_frame_record = _legacy_mod.normalize_frame_record
 
 router = APIRouter()
 
@@ -94,8 +96,8 @@ async def get_status(
     session_id: Optional[str] = Query(None),
 ) -> dict[str, Any]:
     home = _resolve_profile_home(profile)
-    cfg = load_hop_config(home)
-    store = HopStateStore(home)
+    cfg = load_slide_config(home)
+    store = SlideStateStore(home)
     session_data = None
     if session_id:
         row = store.get(session_id.strip())
@@ -124,12 +126,12 @@ async def get_frames(
     limit: int = Query(50, ge=1, le=200),
 ) -> dict[str, Any]:
     home = _resolve_profile_home(profile)
-    cfg = load_hop_config(home)
+    cfg = load_slide_config(home)
     flog = FrameLogger(home, max_bytes=cfg.log_max_bytes)
     sid = session_id.strip() if session_id else None
     return {
         "profile": profile_name_from_home(home),
-        "frames": flog.read_recent(limit=limit, session_id=sid),
+        "frames": [normalize_frame_record(r) for r in flog.read_recent(limit=limit, session_id=sid)],
     }
 
 
@@ -142,8 +144,8 @@ async def set_mode(body: ModeBody) -> dict[str, Any]:
     if raw_norm not in VALID_MODES:
         raise HTTPException(status_code=400, detail="mode must be 'dry_run' or 'active'")
     home = _resolve_profile_home(body.profile)
-    cfg = load_hop_config(home)
-    store = HopStateStore(home)
+    cfg = load_slide_config(home)
+    store = SlideStateStore(home)
     updated = store.set_mode_override(sid, normalize_mode(raw_norm))
     return {"ok": True, "session": _serialize_session(updated, cfg)}
 
@@ -154,8 +156,8 @@ async def trigger_slide(body: SessionActionBody) -> dict[str, Any]:
     if not sid:
         raise HTTPException(status_code=400, detail="session_id is required")
     home = _resolve_profile_home(body.profile)
-    cfg = load_hop_config(home)
-    store = HopStateStore(home)
+    cfg = load_slide_config(home)
+    store = SlideStateStore(home)
     current = store.get_or_create(sid)
     mode = current.mode_override or cfg.mode
     updated = store.request_slide(sid, shadow=(mode == "dry_run"))
@@ -168,7 +170,7 @@ async def reset_session(body: SessionActionBody) -> dict[str, Any]:
     if not sid:
         raise HTTPException(status_code=400, detail="session_id is required")
     home = _resolve_profile_home(body.profile)
-    cfg = load_hop_config(home)
-    store = HopStateStore(home)
+    cfg = load_slide_config(home)
+    store = SlideStateStore(home)
     updated = store.reset_session(sid)
     return {"ok": True, "session": _serialize_session(updated, cfg)}

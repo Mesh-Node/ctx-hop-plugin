@@ -1,34 +1,38 @@
-"""Local Attention Layer: a Hermes plugin (ContextEngine + /hop command). Named ctx-hop through 0.2.0."""
+"""Local Attention Layer: a sliding attention window for Hermes.
+
+One plugin: a ContextEngine, the ``/slide`` command and the ``slide_fetch`` tool.
+"""
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 from agent.context_engine import ContextEngine  # noqa: F401 - required for context_engine discovery
 
-from .commands import handle_hop_command
-from .engine import CtxHopEngine, _HOP_FETCH_TOOL_SCHEMA
+from .commands import handle_slide_command
+from .engine import SlideEngine, _SLIDE_FETCH_TOOL_SCHEMA
+from .protocol import COMMAND, COMMAND_ARGS, FETCH_TOOL
 
-_REGISTERED_ENGINE: CtxHopEngine | None = None
+_REGISTERED_ENGINE: SlideEngine | None = None
 
 
-def _handle_hop_fetch(args, **kwargs):
+def _handle_slide_fetch(args, **kwargs):
     """Public tool entry. The context engine still serves the same call."""
     engine = _REGISTERED_ENGINE
     if engine is None:
-        import json
         return json.dumps({"success": False, "error": "local attention layer is not registered"})
-    return engine.handle_tool_call("hop_fetch", args or {}, **kwargs)
+    return engine.handle_tool_call(FETCH_TOOL, args or {}, **kwargs)
 
 
-def register(ctx: Any) -> CtxHopEngine:
-    """Register the ContextEngine and the /hop command.
+def register(ctx: Any) -> SlideEngine:
+    """Register the ContextEngine, the ``/slide`` command and the ``slide_fetch`` tool.
 
     No general hooks are registered. The engine measures each request itself inside
     ``select_context()``; Hermes calls ``on_session_reset()`` on the agent's own engine instance.
     """
     global _REGISTERED_ENGINE
-    engine = CtxHopEngine()
+    engine = SlideEngine()
     _REGISTERED_ENGINE = engine
 
     # Both _EngineCollector (context.engine) and PluginContext (plugins.enabled) expose these two.
@@ -36,21 +40,21 @@ def register(ctx: Any) -> CtxHopEngine:
         ctx.register_context_engine(engine)
     if hasattr(ctx, "register_command"):
         ctx.register_command(
-            "hop",
-            handle_hop_command,
-            description="Inspect or control the Local Attention Layer sliding window",
-            args_hint="[status|dry-run|active|slide|reset]",
+            COMMAND,
+            handle_slide_command,
+            description="Inspect or steer the Local Attention Layer sliding window",
+            args_hint=COMMAND_ARGS,
         )
     if hasattr(ctx, "register_tool"):
         ctx.register_tool(
-            name="hop_fetch",
+            name=FETCH_TOOL,
             toolset="context_engine",
-            schema=_HOP_FETCH_TOOL_SCHEMA,
-            handler=_handle_hop_fetch,
+            schema=_SLIDE_FETCH_TOOL_SCHEMA,
+            handler=_handle_slide_fetch,
             description="Fetch a stored row the attention frame omitted",
         )
 
     return engine
 
 
-__all__ = ["CtxHopEngine", "register"]
+__all__ = ["SlideEngine", "register"]

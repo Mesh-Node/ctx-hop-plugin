@@ -8,7 +8,7 @@
 # Environment overrides:
 #   HERMES_AGENT_ROOT  Hermes checkout (default ~/.hermes/hermes-agent)
 #   HERMES_SITE        site-packages of the Hermes runtime (default: newest under ~/.hermes/installs)
-#   HERMES_TEST_PYTHON a Python 3.14 that has pytest (default ~/Projects/ctx-hop/.venv-test/bin/python)
+#   HERMES_TEST_PYTHON a Python 3.14 that has pytest (default: python3 on PATH)
 #
 # Nothing here reads or writes the live Hermes home: HERMES_HOME is unset and every test builds its own
 # scratch home under pytest's tmp directory.
@@ -16,7 +16,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="${HERMES_AGENT_ROOT:-$HOME/.hermes/hermes-agent}"
-PY="${HERMES_TEST_PYTHON:-$HOME/Projects/ctx-hop/.venv-test/bin/python}"
+PY="${HERMES_TEST_PYTHON:-$(command -v python3 || true)}"
 
 if [[ -z "${HERMES_SITE:-}" ]]; then
   HERMES_SITE="$(ls -dt "$HOME"/.hermes/installs/*/environments/*/venv/lib/python*/site-packages 2>/dev/null | head -n 1 || true)"

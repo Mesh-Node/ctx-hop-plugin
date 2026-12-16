@@ -22,7 +22,7 @@ Works on macOS and Linux (including Arch / Omarchy).
 
 Options:
   --profile <name>    Target Hermes profile (default: $HERMES_HOME or ~/.hermes).
-                      Use "default" for ~/.hermes, or e.g. "hop64" for ~/.hermes/profiles/hop64.
+                      Use "default" for ~/.hermes, or e.g. "work" for ~/.hermes/profiles/work.
   --apply-config      Back up config.yaml, then run these hermes commands for the target profile:
                         hermes plugins enable local-attention-layer
                         hermes config set context.engine local-attention-layer
@@ -187,15 +187,15 @@ if [[ "$SHOW_STATUS" -eq 1 ]]; then
     comp_en="$(config_get compression.enabled || echo unset)"
     # Same order as settings_sources() in config.py: the first place that sets mode supplies it.
     where="default"
-    hop_mode="dry_run"
+    slide_mode="dry_run"
     for source in "plugins.entries.${PLUGIN_NAME}.settings" "local_attention_layer" "ctx_hop"; do
       if value="$(config_get "${source}.mode")" && [[ -n "$value" ]]; then
         where="$source"
-        hop_mode="$value"
+        slide_mode="$value"
         break
       fi
     done
-    echo "Config      : context.engine='${ctx_eng}', compression.enabled=${comp_en}, mode='${hop_mode}' (from ${where})"
+    echo "Config      : context.engine='${ctx_eng}', compression.enabled=${comp_en}, mode='${slide_mode}' (from ${where})"
   fi
   exit 0
 fi
@@ -254,7 +254,7 @@ if [[ "$APPLY_CONFIG" -eq 1 ]]; then
     echo "Backed up config: ${CONFIG_PATH}.bak-${PLUGIN_NAME}-${ts}"
   fi
   echo "Setting config through the hermes CLI (only these keys change):"
-  # plugins.enabled registers /hop and the dashboard routes; context.engine loads the engine.
+  # plugins.enabled registers /slide and the dashboard routes; context.engine loads the engine.
   run_hermes plugins enable "$PLUGIN_NAME" --no-allow-tool-override
   run_hermes config set context.engine "$PLUGIN_NAME"
   run_hermes config set compression.enabled false
