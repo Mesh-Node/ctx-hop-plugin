@@ -98,12 +98,16 @@ A manual `/compress` (and the desktop's `/new` inside a Bot Chat, which Hermes t
 | Event | When | Fields worth reading |
 |---|---|---|
 | `usage` | after each response | `prompt_tokens`, `frame_prompt_tokens` (dry run: what the shadow frame would have been billed), `ratio`, `decision`, `trusted`, `truncation_reason`, `pending_slide` |
-| `frame` | each request once a session has a frame | `did_slide`, `slide_reason` (`pending` or `cursor_lost`), `dropped_msg_count`, `stubbed_tool_count`, `est_full_tokens`, `est_frame_tokens`, `align` |
+| `slide_armed` | a slide is armed for the next call | `source`: `threshold` (a request passed the line), `command` (`/slide now`), `window` (the Slide Window), `palette` (the command palette) or `compress` (Hermes called `compress()`); `shadow` in dry run |
+| `frame` | each request once a session has a frame | `did_slide`, `slide_reason` (the `source` that armed it, or `cursor_lost`), `dropped_msg_count`, `stubbed_tool_count`, `est_full_tokens`, `est_frame_tokens`, `align` |
 | `frame_detached` | a fork's request (background review) | `emergency` when the parent frame could not be applied |
 | `select_error` | the frame could not be built | `error`, `emergency_tail` |
-| `compress_requested` | Hermes called `compress()` | `shadow` |
+
+Every line carries `ts` and the plugin `version` that wrote it. Lines from 0.3.x have no `version`; their `slide_reason` is `pending`, a `compress()` call wrote `compress_requested`, and a slide 0.3.x armed shows `armed` when it is cut.
 
 In `align`, `mapped` should equal `request_rows` minus any prefill rows, and `unmapped` should equal the number of prefill rows.
+
+`truncation_reason` flags a reading that suggests the provider cut the prompt: billed tokens fell, or held, while the request grew. Providers also bill reasoning the request text does not show, so the first reading after the engine starts (a gateway restart, a rebuilt agent) is a baseline, and the first call of a new turn is compared with the previous turn's first call. A flag clears after three clean readings.
 
 ## In the Desktop app
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping, Optional
@@ -17,6 +18,19 @@ PLUGIN_NAME = "local-attention-layer"
 # The settings section in config.yaml, and the folder under the Hermes home that holds state and logs.
 CONFIG_SECTION = "local_attention_layer"
 DATA_DIR_NAME = "local-attention-layer"
+
+
+def _read_plugin_version() -> str:
+    """The version plugin.yaml declares, so frames.jsonl and the manifest never disagree."""
+    try:
+        text = (Path(__file__).resolve().parent / "plugin.yaml").read_text(encoding="utf-8")
+    except OSError:
+        return "unknown"
+    match = re.search(r"^version:\s*[\"']?([^\"'\s#]+)", text, flags=re.M)
+    return match.group(1) if match else "unknown"
+
+
+PLUGIN_VERSION = _read_plugin_version()
 # An install that began under the plugin's earlier name keeps working: its settings section
 # (LEGACY_CONFIG_SECTION) is still read, and its data folder (LEGACY_DATA_DIR_NAME) stays in use.
 

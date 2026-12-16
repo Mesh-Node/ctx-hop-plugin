@@ -17,3 +17,8 @@ FETCH_TOOL = "slide_fetch"
 COMMAND = "slide"
 COMMAND_ARGS = "[status|now|active|dry-run|reset]"
 COMMAND_USAGE = f"/{COMMAND} {COMMAND_ARGS}"
+# What can arm a slide. A frame line's slide_reason names one of these, or cursor_lost when the engine
+# had to cut because the stored cursor no longer fits the request.
+SLIDE_SOURCES = ("threshold", "command", "window", "palette", "compress")
+# The sources the dashboard routes accept: the Slide Window and the command palette.
+UI_SLIDE_SOURCES = ("window", "palette")

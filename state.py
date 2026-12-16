@@ -13,6 +13,7 @@ from typing import Any, Optional
 
 from .config import (
     DEFAULT_LOG_MAX_BYTES,
+    PLUGIN_VERSION,
     data_dir_for,
     normalize_mode,
     profile_name_from_home,
@@ -29,6 +30,7 @@ SIDE_FIELDS = (
     "header_text",
     "slide_count",
     "pending_slide",
+    "pending_slide_source",
     "last_slide_at",
     "slide_peak_tokens",
 )
@@ -53,6 +55,8 @@ class SessionCursorState:
     header_text: Optional[str] = None
     slide_count: int = 0
     pending_slide: bool = False
+    # What armed the pending slide (protocol.SLIDE_SOURCES); None for a slide 0.3.x armed.
+    pending_slide_source: Optional[str] = None
     last_slide_at: Optional[float] = None
     slide_peak_tokens: int = 0
     shadow_cursor_uid: Optional[str] = None
@@ -62,15 +66,22 @@ class SessionCursorState:
     shadow_header_text: Optional[str] = None
     shadow_slide_count: int = 0
     shadow_pending_slide: bool = False
+    shadow_pending_slide_source: Optional[str] = None
     shadow_last_slide_at: Optional[float] = None
     shadow_slide_peak_tokens: int = 0
     peak_prompt_tokens: int = 0
     last_prompt_tokens: int = 0
     # Size of the request that produced ``last_prompt_tokens`` (the last trusted reading).
     last_request_chars: Optional[int] = None
+    # The first reading of the current user turn: what the next turn start is compared with.
+    turn_start_prompt_tokens: int = 0
+    turn_start_request_chars: Optional[int] = None
     context_length: int = 0
     suspect_json: Optional[str] = None
     last_truncation_reason: Optional[str] = None
+    last_truncation_at: Optional[float] = None
+    # Clean readings since the last flag; the flag clears at engine.TRUNCATION_CLEAR_AFTER.
+    truncation_clean_readings: int = 0
     task_anchor: Optional[str] = None
     mode_override: Optional[str] = None
     error_count: int = 0
@@ -227,12 +238,12 @@ class SlideStateStore:
         self.upsert(state)
         return state
 
-    def request_slide(self, session_id: str, *, shadow: bool = False) -> SessionCursorState:
+    def request_slide(self, session_id: str, *, shadow: bool = False, source: str = "command") -> SessionCursorState:
+        """Arm one slide (or one dry-run slide) for the session's next provider call."""
         state = self.get_or_create(session_id)
-        if shadow:
-            state.shadow_pending_slide = True
-        else:
-            state.pending_slide = True
+        prefix = "shadow_" if shadow else ""
+        setattr(state, f"{prefix}pending_slide", True)
+        setattr(state, f"{prefix}pending_slide_source", source)
         self.upsert(state)
         return state
 
@@ -262,6 +273,22 @@ class SlideStateStore:
                 conn.close()
 
 
+def arm_slide(
+    hermes_home: Optional[Path | str],
+    session_id: str,
+    *,
+    shadow: bool,
+    source: str,
+    max_bytes: int = DEFAULT_LOG_MAX_BYTES,
+) -> SessionCursorState:
+    """Arm a slide from outside the engine (``/slide now``, the Slide Window, the palette) and log it."""
+    state = SlideStateStore(hermes_home).request_slide(session_id, shadow=shadow, source=source)
+    FrameLogger(hermes_home, max_bytes=max_bytes).append(
+        {"event": "slide_armed", "session_id": session_id, "profile": state.profile, "source": source, "shadow": shadow}
+    )
+    return state
+
+
 class FrameLogger:
     """Append-only rotating JSONL logger: ``frames.jsonl`` in the plugin's data folder (``data_dir_for``)."""
 
@@ -273,6 +300,8 @@ class FrameLogger:
         self._lock = threading.Lock()
 
     def append(self, record: dict[str, Any]) -> None:
+        # Every line carries its time and the version that wrote it.
+        record = {"ts": round(time.time(), 3), **record, "version": PLUGIN_VERSION}
         try:
             line = json.dumps(record, ensure_ascii=False, separators=(",", ":"), default=str) + "\n"
         except (TypeError, ValueError):

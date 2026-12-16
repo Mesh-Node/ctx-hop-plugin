@@ -56,6 +56,8 @@ from .state import FrameLogger, SlideStateStore, SessionCursorState
 logger = logging.getLogger("hermes.local_attention_layer")
 
 DEFAULT_TASK = "Continue the active task."
+# Clean readings after which a truncation flag is cleared.
+TRUNCATION_CLEAR_AFTER = 3
 
 _SLIDE_FETCH_TOOL_SCHEMA: dict[str, Any] = {
     "name": FETCH_TOOL,
@@ -102,6 +104,14 @@ _SLIDE_FETCH_TOOL_SCHEMA: dict[str, Any] = {
         "required": [],
     },
 }
+
+
+def _opens_turn(messages: Any) -> bool:
+    """True when the request ends on the person's message: the first call of a user turn."""
+    for msg in reversed(messages or ()):
+        if isinstance(msg, Mapping) and msg.get("role") != "system":
+            return msg.get("role") == "user"
+    return False
 
 
 def _derive_home_from_persistence(persistence: Any, fallback_home: Optional[Path]) -> Path:
@@ -156,6 +166,11 @@ class SlideEngine(ContextEngine):
         # Last state read from or written to the store; used when the store cannot be read.
         self._cached_state: Optional[SessionCursorState] = None
         self._mode_hint: Optional[str] = None
+        # Readings this instance has taken for its session. The first is a baseline: the reading before
+        # it may come from an agent that replayed reasoning this one cannot (a gateway restart).
+        self._readings: int = 0
+        # Whether the request being sent opens a user turn.
+        self._turn_start: bool = False
 
         self.last_prompt_tokens: int = 0
         self.last_completion_tokens: int = 0
@@ -202,6 +217,7 @@ class SlideEngine(ContextEngine):
         if str(session_id) != self._session_id or self._detached:
             self._sent_chars = None
             self._shadow_ratio = 1.0
+            self._readings = 0
         self._session_id = str(session_id)
         self._detached = False
         self._parent_session_id = ""
@@ -316,6 +332,53 @@ class SlideEngine(ContextEngine):
         """The window of the model this engine is serving; the stored one only when that is unknown."""
         return self.context_length or (state.context_length if state is not None else 0)
 
+    def _log_armed(self, state: SessionCursorState, shadow: bool, source: str) -> None:
+        logger.info("slide armed on session=%s by %s%s", state.session_id, source, " (dry run)" if shadow else "")
+        self._log({"event": "slide_armed", "session_id": state.session_id, "profile": state.profile,
+                   "source": source, "shadow": shadow})
+
+    def _truncation_check(
+        self,
+        state: SessionCursorState,
+        first_reading: bool,
+        turn_start: bool,
+        prev_tokens: Optional[int],
+        prev_chars: Optional[int],
+        prompt: int,
+        curr_chars: Optional[int],
+    ) -> Optional[str]:
+        """This reading's truncation verdict, and the life of the flag on the session.
+
+        Providers bill reasoning the request text does not show: Opus 4.5 and later keep earlier turns'
+        thinking, other models drop it when a new turn starts, and an agent rebuilt after a restart
+        replays none. So the first reading of this engine instance is a baseline, the first call of a
+        new user turn is compared with the previous turn's first call, and any other call with the call
+        before it. A flag records its time and clears after TRUNCATION_CLEAR_AFTER clean readings.
+        """
+        base_tokens, base_chars = prev_tokens, prev_chars
+        if first_reading:
+            trunc = None
+        elif turn_start:
+            base_tokens, base_chars = state.turn_start_prompt_tokens or None, state.turn_start_request_chars
+            trunc = truncation_reason(base_tokens, base_chars, prompt, curr_chars) if base_tokens else None
+        else:
+            trunc = truncation_reason(base_tokens, base_chars, prompt, curr_chars)
+        if trunc:
+            state.last_truncation_reason = trunc
+            state.last_truncation_at = time.time()
+            state.truncation_clean_readings = 0
+            logger.warning(
+                "detected likely silent truncation (%s) on session=%s: tokens %s->%s chars %s->%s",
+                trunc, self._session_id, base_tokens, prompt, base_chars, curr_chars,
+            )
+        elif state.last_truncation_reason and not first_reading:
+            state.truncation_clean_readings += 1
+            if state.truncation_clean_readings >= TRUNCATION_CLEAR_AFTER:
+                state.last_truncation_reason = None
+                state.last_truncation_at = None
+                state.truncation_clean_readings = 0
+        return trunc
+
     # ------------------------------------------------------------------ usage
 
     def update_from_response(self, usage: dict[str, Any]) -> None:
@@ -356,14 +419,11 @@ class SlideEngine(ContextEngine):
         prev_tokens = state.last_prompt_tokens or None
         prev_chars = state.last_request_chars
         curr_chars = self._sent_chars
+        first_reading = self._readings == 0
+        turn_start = self._turn_start
+        self._readings += 1
 
-        trunc = truncation_reason(prev_tokens, prev_chars, prompt, curr_chars)
-        if trunc:
-            state.last_truncation_reason = trunc
-            logger.warning(
-                "detected likely silent truncation (%s) on session=%s: tokens %s->%s chars %s->%s",
-                trunc, self._session_id, prev_tokens, prompt, prev_chars, curr_chars,
-            )
+        trunc = self._truncation_check(state, first_reading, turn_start, prev_tokens, prev_chars, prompt, curr_chars)
 
         suspect = None
         if state.suspect_json:
@@ -386,14 +446,26 @@ class SlideEngine(ContextEngine):
         # frame would have been billed; that is what decides the next shadow slide.
         effective = int(prompt * self._shadow_ratio) if shadow else prompt
         verdict = "unknown"
+        armed = False
         if trusted:
             state.last_prompt_tokens = prompt
             state.last_request_chars = curr_chars
+            if turn_start:
+                state.turn_start_prompt_tokens = prompt
+                state.turn_start_request_chars = curr_chars
+            elif first_reading:
+                # A baseline taken inside a turn: the next turn start has no reading of this engine to
+                # be compared with, so it starts its own.
+                state.turn_start_prompt_tokens = 0
+                state.turn_start_request_chars = None
             if effective > state.peak_prompt_tokens:
                 state.peak_prompt_tokens = effective
             verdict = decide(state.peak_prompt_tokens, window, self._cfg.ratio_num, self._cfg.ratio_den)
-            if verdict == "over":
-                _Side(state, shadow).set("pending_slide", True)
+            side = _Side(state, shadow)
+            if verdict == "over" and not side.get("pending_slide"):
+                side.set("pending_slide", True)
+                side.set("pending_slide_source", "threshold")
+                armed = True
 
         self._write_state(state)
         self._log(
@@ -414,6 +486,8 @@ class SlideEngine(ContextEngine):
                 "pending_slide": bool(_Side(state, shadow).get("pending_slide")),
             }
         )
+        if armed:
+            self._log_armed(state, shadow, "threshold")
 
     # ------------------------------------------------------------------ selection
 
@@ -431,6 +505,7 @@ class SlideEngine(ContextEngine):
         longer fits the window, so every fault is caught and answered with a bounded request instead.
         """
         del incoming_message
+        self._turn_start = _opens_turn(request_messages)
         try:
             if budget_tokens and budget_tokens > 0 and self.context_length == 0:
                 self.context_length = int(budget_tokens)
@@ -476,7 +551,7 @@ class SlideEngine(ContextEngine):
         )
         reason: Optional[str] = None
         if pending:
-            reason = "pending"
+            reason = side.get("pending_slide_source") or "armed"
         elif cursor_idx is None:
             # The stored cursor names a row this request no longer contains and no later row can be
             # ordered against it. Cut a new frame now instead of sending everything.
@@ -537,6 +612,7 @@ class SlideEngine(ContextEngine):
             )
             side.set("slide_count", slide_count)
             side.set("pending_slide", False)
+            side.set("pending_slide_source", None)
             side.set("last_slide_at", time.time())
             side.set("slide_peak_tokens", peak_at_cut)
             state.task_anchor = task
@@ -746,9 +822,11 @@ class SlideEngine(ContextEngine):
             try:
                 state = self._read_state()
                 shadow = self._effective_mode(state) == "dry_run"
-                _Side(state, shadow).set("pending_slide", True)
+                side = _Side(state, shadow)
+                side.set("pending_slide", True)
+                side.set("pending_slide_source", "compress")
                 self._write_state(state)
-                self._log({"event": "compress_requested", "session_id": self._session_id, "shadow": shadow})
+                self._log_armed(state, shadow, "compress")
             except Exception as exc:
                 logger.warning("could not arm a slide from compress() on session=%s: %s", self._session_id, exc)
         return messages

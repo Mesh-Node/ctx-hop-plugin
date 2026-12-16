@@ -44,6 +44,8 @@ VALID_MODES = _config_mod.VALID_MODES
 threshold_tokens_for = _metrics_mod.threshold_tokens_for
 FrameLogger = _state_mod.FrameLogger
 SlideStateStore = _state_mod.SlideStateStore
+arm_slide = _state_mod.arm_slide
+UI_SLIDE_SOURCES = importlib.import_module(f"{_pkg}.protocol").UI_SLIDE_SOURCES
 normalize_frame_record = _legacy_mod.normalize_frame_record
 
 router = APIRouter()
@@ -88,6 +90,8 @@ class ModeBody(BaseModel):
 class SessionActionBody(BaseModel):
     profile: Optional[str] = None
     session_id: str
+    # /slide only: what armed it. The Slide Window sends "window", the command palette "palette".
+    source: Optional[str] = None
 
 
 @router.get("/status")
@@ -155,12 +159,14 @@ async def trigger_slide(body: SessionActionBody) -> dict[str, Any]:
     sid = body.session_id.strip()
     if not sid:
         raise HTTPException(status_code=400, detail="session_id is required")
+    source = (body.source or "window").strip().lower()
+    if source not in UI_SLIDE_SOURCES:
+        raise HTTPException(status_code=400, detail="source must be 'window' or 'palette'")
     home = _resolve_profile_home(body.profile)
     cfg = load_slide_config(home)
-    store = SlideStateStore(home)
-    current = store.get_or_create(sid)
+    current = SlideStateStore(home).get_or_create(sid)
     mode = current.mode_override or cfg.mode
-    updated = store.request_slide(sid, shadow=(mode == "dry_run"))
+    updated = arm_slide(home, sid, shadow=(mode == "dry_run"), source=source, max_bytes=cfg.log_max_bytes)
     return {"ok": True, "session": _serialize_session(updated, cfg)}
 
 

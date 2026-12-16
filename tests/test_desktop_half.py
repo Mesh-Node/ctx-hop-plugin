@@ -259,13 +259,16 @@ const frames = [
   { event: 'frame', ts: 99, did_slide: false, frame_msg_count: 294, full_msg_count: 825, dropped_msg_count: 532, stubbed_tool_count: 10 },
   { event: 'slide_fetch', ts: 98, tool_name: 'read_file', returned_chars: 12_000, total_chars: 29_000, success: true },
   { event: 'frame', ts: 97, did_slide: true, slide_count: 2, dropped_msg_count: 532, frame_msg_count: 46, full_msg_count: 577 },
+  { event: 'slide_armed', ts: 96, source: 'window', shadow: false },
+  { event: 'usage', ts: 95, prompt_tokens: 393_706, decision: 'under', truncation_reason: 'tokens_fell_while_request_grew' },
 ]
 const activeRow = { ...status.session, cursor_uid: 'abcdef0123456789abcdef0123456789', last_slide_at: 90, pending_slide: false, error_count: 0 }
 calls.nextStates.push({ session: activeRow, config: { mode: 'active' } }, frames, null, false)
 tree = render(paneElement)
 const paneText = JSON.stringify(tree)
 for (const want of ['39%', '393,706 of 1,000,000 tokens', 'passes 800,000', '294 of 825 messages', '532 before the cursor',
-                    '10 tool results', 'Slide #2', 'Fetched read_file', 'Request · 403,202 tokens']) {
+                    '10 tool results', 'Slide #2', 'Fetched read_file', 'Request · 403,202 tokens',
+                    'Slide armed · from the Slide Window', 'Possible truncation · billed tokens fell while the request grew']) {
   assert.ok(paneText.includes(want), `the window shows "${want}"`)
 }
 const modeSwitch = findAll(tree, n => n.type === SegmentedControl)
@@ -274,6 +277,18 @@ assert.equal(modeSwitch[0].props.value, 'active')
 modeSwitch[0].props.onChange('dry_run')
 await tick()
 assert.ok(ctx.restCalls.some(c => c.path === '/mode' && c.body && c.body.mode === 'dry_run'), 'the switch posts the chosen mode')
+const slideButton = findAll(tree, n => typeof n.type === 'function' && n.type.name === 'Button' && JSON.stringify(n.props.children).includes('Slide on next call'))
+assert.equal(slideButton.length, 1, 'one Slide on next call button')
+slideButton[0].props.onClick()
+await tick()
+assert.ok(ctx.restCalls.some(c => c.path === '/slide' && c.body && c.body.source === 'window'), 'the window names itself')
+palette['local-attention-layer.slide-now'].run()
+await tick()
+assert.ok(ctx.restCalls.some(c => c.path === '/slide' && c.body && c.body.source === 'palette'), 'the palette names itself')
+
+calls.nextStates.push({ session: { ...activeRow, last_truncation_reason: 'tokens_fell_while_request_grew', last_truncation_at: 95 }, config: { mode: 'active' } }, frames, null, false)
+const flaggedText = JSON.stringify(render(paneElement))
+assert.ok(flaggedText.includes('Possible provider truncation 1 min ago') && flaggedText.includes('clears after three clean requests'), 'the notice says when, and when it clears')
 
 calls.nextStates.push({ session: { ...activeRow, pending_slide: true }, config: { mode: 'active' } }, frames, null, false)
 tree = render(paneElement)

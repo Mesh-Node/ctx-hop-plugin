@@ -2,13 +2,19 @@
 
 from __future__ import annotations
 
+import time
 from pathlib import Path
 from typing import Any, Optional
 
 from .config import PLUGIN_NAME, data_dir_for, load_slide_config, profile_name_from_home, resolve_hermes_home
 from .metrics import threshold_tokens_for
 from .protocol import COMMAND_USAGE
-from .state import SlideStateStore
+from .state import SlideStateStore, arm_slide
+
+
+def _line_percent(cfg) -> int:
+    """The slide line as a percentage of the window (ratio_num / ratio_den)."""
+    return round(100 * cfg.ratio_num / cfg.ratio_den) if cfg.ratio_den else 80
 
 
 def _profile_homes(home: Path) -> list[Path]:
@@ -86,11 +92,12 @@ def handle_slide_command(
         parts = [
             f"{PLUGIN_NAME} [{state.profile}] session={sid}",
             f"mode={mode} (config default={cfg.mode})",
-            f"peak={state.peak_prompt_tokens:,} / {state.context_length:,} (80% cut={thresh:,})",
+            f"peak={state.peak_prompt_tokens:,} / {state.context_length:,} (slides past {thresh:,}, {_line_percent(cfg)}% of the window)",
             f"slides={slides}, cursor={cursor or 'none'}" + (", slide armed for the next call" if pending else ""),
         ]
         if state.last_truncation_reason:
-            parts.append(f"WARNING truncation={state.last_truncation_reason}")
+            when = time.strftime("%H:%M", time.localtime(state.last_truncation_at)) if state.last_truncation_at else "earlier"
+            parts.append(f"possible truncation at {when} ({state.last_truncation_reason}); clears after 3 clean requests")
         if state.error_count:
             parts.append(f"errors={state.error_count} ({state.last_error})")
         return " | ".join(parts)
@@ -101,14 +108,14 @@ def handle_slide_command(
 
     if sub in {"active", "on"}:
         state = store.set_mode_override(sid, "active")
-        return f"{PLUGIN_NAME}: session {state.session_id} switched to active (sliding attention window armed at >80%)."
+        return f"{PLUGIN_NAME}: session {state.session_id} switched to active (it slides when a request passes {_line_percent(cfg)}% of the window)."
 
     if sub == "now":
         state = store.get_or_create(sid, profile=profile_name_from_home(home))
         mode = state.mode_override or cfg.mode
         is_shadow = mode == "dry_run"
-        store.request_slide(sid, shadow=is_shadow)
-        label = "shadow slide" if is_shadow else "slide"
+        arm_slide(home, sid, shadow=is_shadow, source="command", max_bytes=cfg.log_max_bytes)
+        label = "dry-run slide" if is_shadow else "slide"
         return f"{PLUGIN_NAME}: armed one {label} on the next provider call for session {sid}."
 
     if sub == "reset":

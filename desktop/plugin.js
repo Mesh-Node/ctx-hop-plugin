@@ -56,6 +56,20 @@ const TONE = {
   warning: { color: 'var(--ui-status-warning)' },
 }
 
+// frames.jsonl codes, in words.
+const SOURCE_WORDS = {
+  threshold: 'past the line',
+  command: 'by /slide now',
+  window: 'from the Slide Window',
+  palette: 'from the command palette',
+  compress: 'by a compress request',
+}
+const TRUNCATION_WORDS = {
+  tokens_fell_while_request_grew: 'billed tokens fell while the request grew',
+  tokens_flat_while_request_grew: 'billed tokens held while the request grew',
+  below_half: 'billed tokens fell below half',
+}
+
 function pickSessionId(storedId, runtimeId) {
   return storedId || runtimeId || ''
 }
@@ -139,12 +153,12 @@ function needsChat(target) {
   return true
 }
 
-async function armSlide(ctx, target) {
+async function armSlide(ctx, target, source) {
   if (needsChat(target)) return null
   try {
     const res = await ctx.rest('/slide', {
       method: 'POST',
-      body: { profile: target.profile, session_id: target.sessionId },
+      body: { profile: target.profile, session_id: target.sessionId, source },
     })
     haptic('tap')
     const dry = res && res.session && res.session.effective_mode === 'dry_run'
@@ -413,8 +427,12 @@ function activityRows(frames) {
   const rows = []
   for (const line of frames) {
     if (!line || typeof line !== 'object') continue
-    if (line.event === 'usage') {
+    if (line.event === 'usage' && line.truncation_reason) {
+      rows.push({ icon: 'warning', text: `Possible truncation · ${TRUNCATION_WORDS[line.truncation_reason] || line.truncation_reason}`, ts: line.ts, warn: true })
+    } else if (line.event === 'usage') {
       rows.push({ icon: 'arrow-small-up', text: `Request · ${formatNum(line.prompt_tokens)} tokens${line.decision === 'over' ? ' · past the line' : ''}`, ts: line.ts })
+    } else if (line.event === 'slide_armed') {
+      rows.push({ icon: 'zap', text: `Slide armed · ${SOURCE_WORDS[line.source] || 'by request'}${line.shadow ? ' (dry run)' : ''}`, ts: line.ts })
     } else if (line.event === 'frame' && line.did_slide) {
       rows.push({ icon: ICON, text: `Slide #${line.slide_count || '?'} · ${plural(line.dropped_msg_count || 0, 'message', 'messages')} left on disk`, ts: line.ts, strong: true })
     } else if (line.event === 'slide_fetch') {
@@ -567,7 +585,7 @@ function SlidePane({ ctx }) {
     jsxs('div', {
       className: 'flex items-center gap-2',
       children: [
-        actionButton(pending ? 'Slide armed' : 'Slide on next call', ICON, () => void run(() => armSlide(ctx, target)), busy || pending, 'slide'),
+        actionButton(pending ? 'Slide armed' : 'Slide on next call', ICON, () => void run(() => armSlide(ctx, target, 'window')), busy || pending, 'slide'),
         pending ? badgeOf(dry ? 'Armed (dry run)' : 'Armed for the next call', 'warn', 'armed') : null,
       ],
     }, 'actions'),
@@ -589,7 +607,9 @@ function SlidePane({ ctx }) {
     notices.push(noticeOf('warning', `The frame could not be built ${plural(row.error_count, 'time', 'times')}; those requests carried a bounded tail. Last error: ${row.last_error || 'unknown'}.`, 'errors'))
   }
   if (row.last_truncation_reason) {
-    notices.push(noticeOf('warning', 'An earlier reading looked like provider truncation: billed tokens fell while the request grew. A gateway restart can cause this as well.', 'truncation'))
+    const when = ago(row.last_truncation_at)
+    const what = TRUNCATION_WORDS[row.last_truncation_reason] || row.last_truncation_reason
+    notices.push(noticeOf('warning', `Possible provider truncation${when ? ` ${when}` : ''}: ${what}. This clears after three clean requests.`, 'truncation'))
   }
   if (backendError) {
     notices.push(noticeOf('debug-disconnect', `Live data paused: ${backendError}`, 'offline'))
@@ -606,7 +626,7 @@ function SlidePane({ ctx }) {
             jsxs('li', {
               className: 'flex items-center gap-2',
               children: [
-                iconOf(item.icon, 'icon', TONE.muted),
+                iconOf(item.icon, 'icon', item.warn ? TONE.warning : TONE.muted),
                 jsx('span', { className: 'min-w-0 flex-1 truncate', style: item.strong ? TONE.primary : TONE.secondary, children: item.text }, 'text'),
                 jsx('span', { className: 'shrink-0 tabular-nums', style: TONE.faint, children: ago(item.ts) }, 'time'),
               ],
@@ -753,7 +773,7 @@ export default {
           id: `${PLUGIN_ID}.slide-now`,
           label: `${PLUGIN_NAME}: Slide this chat on its next call`,
           keywords: ['slide', 'now', 'cut', 'attention', 'context'],
-          run: () => void armSlide(ctx, focusedTarget()),
+          run: () => void armSlide(ctx, focusedTarget(), 'palette'),
         },
       },
       {

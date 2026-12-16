@@ -66,7 +66,7 @@ def test_d1_slide_shortens_a_request_shaped_the_way_hermes_sends_it(kit):
     assert not any("message_uid" in m or "_row_id" in m for m in out)
 
     cut = kit.events("frame")[-1]
-    assert cut["did_slide"] is True and cut["slide_reason"] == "pending" and cut["persisted"] is True
+    assert cut["did_slide"] is True and cut["slide_reason"] == "threshold" and cut["persisted"] is True
     assert cut["align"]["mapped"] == cut["align"]["request_rows"] == len(stored)
     assert cut["dropped_msg_count"] > 0 and cut["frame_msg_count"] == len(out)
     assert cut["est_frame_tokens"] < cut["est_full_tokens"] / 2
@@ -523,7 +523,7 @@ def test_slide_fetch_tool_and_slash_commands(tmp_path):
     assert ok_offsets == [0, 12_000, 24_000, len(big_content)]
 
     # /slide now + status + reset
-    assert "armed one shadow slide" in handle_slide_command("now", session_id="sess-fetch", hermes_home=tmp_path)
+    assert "armed one dry-run slide" in handle_slide_command("now", session_id="sess-fetch", hermes_home=tmp_path)
     assert "mode=dry_run" in handle_slide_command("status", session_id="sess-fetch", hermes_home=tmp_path)
     assert "cleared cursor" in handle_slide_command("reset", session_id="sess-fetch", hermes_home=tmp_path)
 
