@@ -9,6 +9,10 @@ What the person sees, and what must hold:
   was closed. Closing the tab leaves every other part of the plugin in place.
 * A slide meter under the composer, a palette command per action, a rebindable shortcut, and a
   settings page whose switches turn the meter off and on and open the window at startup.
+* The Slide Window reads as the app does: an empty state for no chat and for a chat the engine has
+  not framed, the chat's fill against the slide line, a mode switch that posts the chosen mode, the
+  frame's numbers and readable recent activity. Colours come only from theme variables, and every
+  utility class it uses is one the app's own source uses (the app's stylesheet holds no others).
 * Every component calls the same hooks on every render: React fails a component whose hook count
   changes between renders.
 """
@@ -16,6 +20,7 @@ What the person sees, and what must hold:
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -36,10 +41,18 @@ export function Codicon() { return null }
 export function Button() { return null }
 export function Tip() { return null }
 export function ToggleRow() { return null }
+export function PanelSectionLabel() { return null }
+export function PanelMeta() { return null }
+export function PanelEmpty() { return null }
+export function EmptyState() { return null }
+export function ErrorState() { return null }
+export function SegmentedControl() { return null }
+export function Badge() { return null }
+export const relativeTime = () => '1 min ago'
 const atom = value => ({ value, get() { return this.value } })
 // The Slide Window's on-screen state, as host.paneVisibility reports it.
 export const visibility = atom(false)
-export const calls = { useValue: 0, opened: [], revealed: [], closed: 0, errors: [], notices: [], visibilityIds: [], nextStates: [] }
+export const calls = { useValue: 0, opened: [], revealed: [], closed: 0, errors: [], notices: [], visibilityIds: [], nextStates: [], runEffects: false, cleanups: [] }
 export const host = {
   state: {
     focusedSessionId: atom('local-test'),
@@ -82,14 +95,15 @@ export function useState(initial) {
   const value = calls.nextStates.length ? calls.nextStates.shift() : (typeof initial === 'function' ? initial() : initial)
   return [value, () => {}]
 }
-export function useEffect() {}
+// Effects run only when a test asks, so a render does not start timers it never stops.
+export function useEffect(fn) { if (calls.runEffects) calls.cleanups.push(fn()) }
 export function useCallback(fn) { return fn }
 export default { createElement, useState, useEffect, useCallback }
 """
 
 RUNNER = r"""
 import assert from 'node:assert/strict'
-import { calls, host, visibility } from '@hermes/plugin-sdk'
+import { Badge, PanelEmpty, SegmentedControl, calls, host, visibility } from '@hermes/plugin-sdk'
 
 const plugin = (await import('./plugin.js')).default
 const PANE = 'plugin-workspace:local-attention-layer'
@@ -121,7 +135,10 @@ function makeCtx(stored = {}) {
     registerSettingsPage(page) { this.settingsPages.push(page); return () => {} },
     onDispose(fn) { this.disposers.push(fn) },
     onEvent() { return () => {} },
-    rest: async () => ({}),
+    restCalls: [],
+    rest: async (path, options) => { ctx.restCalls.push({ path, body: options && options.body }); return {} },
+    setTimeout: (fn, ms) => { const id = setTimeout(fn, ms); return () => clearTimeout(id) },
+    setInterval: (fn, ms) => { const id = setInterval(fn, ms); return () => clearInterval(id) },
   }
   return ctx
 }
@@ -129,6 +146,12 @@ const inArea = (ctx, area) => ctx.registered.filter(c => c.area === area)
 const render = element => element.type(element.props)
 const hooksUsedBy = fn => { const before = calls.useValue; fn(); return calls.useValue - before }
 const tick = () => new Promise(resolve => setTimeout(resolve, 0))
+const findAll = (node, pred, out = []) => {
+  if (!node || typeof node !== 'object') return out
+  if (pred(node)) out.push(node)
+  for (const kid of [].concat(node.props?.children ?? [])) findAll(kid, pred, out)
+  return out
+}
 
 // ---- what registers --------------------------------------------------------------------------
 const ctx = makeCtx()
@@ -218,6 +241,66 @@ const paneWithout = hooksUsedBy(() => render(paneElement))
 assert.equal(paneWith, paneWithout, 'Slide Window hook count does not depend on the focused profile')
 host.state.focusedSessionProfile.value = 'default'
 
+// ---- the Slide Window's states ---------------------------------------------------------------
+// SlidePane's useState order: status, frames, backend error, busy.
+host.state.focusedSessionId.value = ''
+const noChatHooks = hooksUsedBy(() => render(paneElement))
+let tree = render(paneElement)
+assert.ok(findAll(tree, n => n.type === PanelEmpty).some(n => n.props.title === 'No chat in focus'), 'empty state with no chat')
+host.state.focusedSessionId.value = 'local-test'
+assert.equal(noChatHooks, hooksUsedBy(() => render(paneElement)), 'same hooks with and without a chat')
+
+calls.nextStates.push(null, [], null, false)
+tree = render(paneElement)
+assert.ok(findAll(tree, n => n.type === PanelEmpty).some(n => n.props.title === 'Not framed yet'), 'empty state for a chat the engine has not seen')
+
+const frames = [
+  { event: 'usage', ts: 100, prompt_tokens: 403_202, decision: 'under' },
+  { event: 'frame', ts: 99, did_slide: false, frame_msg_count: 294, full_msg_count: 825, dropped_msg_count: 532, stubbed_tool_count: 10 },
+  { event: 'slide_fetch', ts: 98, tool_name: 'read_file', returned_chars: 12_000, total_chars: 29_000, success: true },
+  { event: 'frame', ts: 97, did_slide: true, slide_count: 2, dropped_msg_count: 532, frame_msg_count: 46, full_msg_count: 577 },
+]
+const activeRow = { ...status.session, cursor_uid: 'abcdef0123456789abcdef0123456789', last_slide_at: 90, pending_slide: false, error_count: 0 }
+calls.nextStates.push({ session: activeRow, config: { mode: 'active' } }, frames, null, false)
+tree = render(paneElement)
+const paneText = JSON.stringify(tree)
+for (const want of ['39%', '393,706 of 1,000,000 tokens', 'passes 800,000', '294 of 825 messages', '532 before the cursor',
+                    '10 tool results', 'Slide #2', 'Fetched read_file', 'Request · 403,202 tokens']) {
+  assert.ok(paneText.includes(want), `the window shows "${want}"`)
+}
+const modeSwitch = findAll(tree, n => n.type === SegmentedControl)
+assert.equal(modeSwitch.length, 1, 'one mode switch')
+assert.equal(modeSwitch[0].props.value, 'active')
+modeSwitch[0].props.onChange('dry_run')
+await tick()
+assert.ok(ctx.restCalls.some(c => c.path === '/mode' && c.body && c.body.mode === 'dry_run'), 'the switch posts the chosen mode')
+
+calls.nextStates.push({ session: { ...activeRow, pending_slide: true }, config: { mode: 'active' } }, frames, null, false)
+tree = render(paneElement)
+assert.ok(findAll(tree, n => n.type === Badge).some(n => String(n.props.children).includes('Armed')), 'an armed slide shows as a badge')
+
+const dryRow = { ...activeRow, effective_mode: 'dry_run', shadow_cursor_uid: 'f'.repeat(32), shadow_slide_count: 1 }
+calls.nextStates.push({ session: dryRow, config: { mode: 'dry_run' } }, frames, null, false)
+tree = render(paneElement)
+assert.ok(JSON.stringify(tree).includes('Would send'), 'dry run says what it would send')
+assert.equal(findAll(tree, n => n.type === SegmentedControl)[0].props.value, 'dry_run')
+
+// ---- the window polls only while it is on screen ---------------------------------------------
+calls.runEffects = true
+const restBefore = ctx.restCalls.length
+visibility.value = false
+calls.nextStates.push({ session: activeRow, config: { mode: 'active' } }, frames, null, false)
+render(paneElement)
+await tick()
+assert.equal(ctx.restCalls.length, restBefore, 'a hidden window does not poll')
+visibility.value = true
+calls.nextStates.push({ session: activeRow, config: { mode: 'active' } }, frames, null, false)
+render(paneElement)
+await tick()
+assert.ok(ctx.restCalls.length > restBefore, 'a window on screen refreshes')
+calls.runEffects = false
+calls.cleanups.splice(0).forEach(stop => { if (typeof stop === 'function') stop() })
+
 // ---- settings --------------------------------------------------------------------------------
 const settingsTree = render(ctx.settingsPages[0].render())
 const rows = []
@@ -292,3 +375,48 @@ def test_the_desktop_half_imports_only_the_sdk_and_react():
     source = PLUGIN_JS.read_text(encoding="utf-8")
     modules = set(re.findall(r"^\s*import\b[^'\"]*?from\s+['\"]([^'\"]+)['\"]", source, flags=re.M | re.S))
     assert modules == {"@hermes/plugin-sdk", "react"}
+
+
+def _code_without_comments(source: str) -> str:
+    return "\n".join(line for line in source.splitlines() if not line.lstrip().startswith("//"))
+
+
+PALETTE = ("slate|gray|zinc|neutral|stone|red|orange|amber|yellow|lime|green|emerald|teal|cyan|sky|blue|indigo"
+           "|violet|purple|fuchsia|pink|rose")
+
+
+def test_the_desktop_half_uses_theme_colours_only():
+    code = _code_without_comments(PLUGIN_JS.read_text(encoding="utf-8"))
+    problems = []
+    problems += re.findall(r"#[0-9a-fA-F]{3,8}\b", code)
+    problems += re.findall(r"\b(?:rgba?|hsla?)\(", code)
+    problems += re.findall(rf"\b(?:bg|text|border|ring|fill|stroke|from|via|to|outline|divide|shadow|decoration)-(?:{PALETTE})-\d{{2,3}}\b", code)
+    problems += re.findall(r"['\"](?:black|white)['\"]", code)
+    assert not problems, f"use var(--ui-*) theme variables instead of: {sorted(set(problems))}"
+
+
+def _app_source_tokens() -> set[str] | None:
+    root = Path(os.environ.get("HERMES_AGENT_ROOT", Path.home() / ".hermes" / "hermes-agent")) / "apps" / "desktop" / "src"
+    if not root.is_dir():
+        return None
+    tokens: set[str] = set()
+    for path in root.rglob("*"):
+        if path.suffix in {".ts", ".tsx", ".css"} and "node_modules" not in path.parts:
+            try:
+                tokens.update(re.split(r"[\s'\"`]+", path.read_text(encoding="utf-8", errors="ignore")))
+            except OSError:
+                continue
+    return tokens
+
+
+def test_every_utility_class_the_desktop_half_uses_exists_in_the_app():
+    """The app's stylesheet is built from the app's own source, so a class only a plugin uses has no CSS."""
+    code = _code_without_comments(PLUGIN_JS.read_text(encoding="utf-8"))
+    assert not re.search(r"className:\s*`", code), "build class names from fixed strings, never a template"
+    used = {token for value in re.findall(r"className:\s*'([^']*)'", code) for token in value.split()}
+    assert used, "no className strings found"
+    tokens = _app_source_tokens()
+    if tokens is None:
+        pytest.skip("the Hermes desktop source is not on this machine")
+    missing = sorted(token for token in used if token not in tokens)
+    assert not missing, f"classes the app's own source never uses (no CSS exists for them): {missing}"
