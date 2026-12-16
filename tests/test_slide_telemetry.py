@@ -111,6 +111,21 @@ def test_a_flag_records_its_time_and_clears_after_three_clean_readings(kit):
     assert state.last_truncation_reason is None and state.last_truncation_at is None
 
 
+def test_an_image_added_mid_turn_is_not_a_truncation(kit):
+    """A vision result carries its pixels as a data URL. That URL is not request growth."""
+    engine = kit.engine()
+    s = _call(kit, engine, _turn_start(kit, kit.history(4)), 40_000)
+    image = {
+        "role": "tool",
+        "content": [
+            {"type": "text", "text": "Image loaded into your context."},
+            {"type": "image_url", "image_url": {"url": "data:image/png;base64," + "A" * 70_000}},
+        ],
+    }
+    _call(kit, engine, s + [kit.row("tool", image["content"])], 41_300)  # about what one image bills
+    assert _last_flag(kit) is None
+
+
 # ---- what armed a slide -----------------------------------------------------------------------------
 
 def _armed(kit):

@@ -51,3 +51,27 @@ def test_prompt_tokens_and_message_estimation():
     assert prompt_tokens_of({"prompt_tokens": 0}) is None
     assert prompt_tokens_of(None) is None
     assert estimate_message_tokens({"role": "tool", "content": "x" * 4000}) >= 1000
+
+
+def test_an_image_part_counts_as_a_stand_in_not_its_data_url():
+    """A data URL is tens of thousands of characters; a provider bills the image as a bounded cost."""
+    from local_attention_layer.metrics import (
+        IMAGE_STANDIN_CHARS,
+        IMAGE_STANDIN_TOKENS,
+        estimate_request_chars,
+        extract_text_for_sizing,
+    )
+
+    url = "data:image/png;base64," + "A" * 70_000
+    content = [
+        {"type": "text", "text": "Image loaded."},
+        {"type": "image_url", "image_url": {"url": url}},
+    ]
+    msg = {"role": "tool", "content": content}
+    chars = estimate_request_chars([msg])
+    assert chars < len(url)
+    assert abs(chars - (len("tool") + len("Image loaded.") + IMAGE_STANDIN_CHARS)) <= 2
+    tokens = estimate_message_tokens(msg)
+    assert IMAGE_STANDIN_TOKENS <= tokens <= IMAGE_STANDIN_TOKENS + 20
+    text = extract_text_for_sizing(content)
+    assert "AAAA" not in text and "[image]" in text

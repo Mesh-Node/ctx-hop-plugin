@@ -107,7 +107,7 @@ The protocol is called slide: the command is `/slide`, the tool is `slide_fetch`
 5. **Faults.** If the frame cannot be built, the engine sends a bounded tail: the system prompt plus the newest whole message groups inside the overlap budget. Once a chat has been cut, a fault never sends its full transcript.
 6. **Dry run.** `mode: dry_run` computes and logs the same frame in a separate shadow state, and sends the request unchanged.
 
-The engine also watches for a provider that cuts a prompt without saying so: billed tokens that fall, or hold, while the request grows. Providers also bill reasoning that the request text does not show, so the first reading after the engine starts is a baseline, and the first request of a new turn is compared with the previous turn's first request. A notice clears after three clean requests.
+The engine also watches for a provider that cuts a prompt without saying so: billed tokens that fall, or hold, while the request's text grew. An attached image counts as a fixed stand-in, not as the characters of its data URL. Providers also bill reasoning that the request text does not show, so the first reading after the engine starts is a baseline, and the first request of a new turn is compared with the previous turn's first request. A notice clears after three clean requests.
 
 ## What it does on your machine
 

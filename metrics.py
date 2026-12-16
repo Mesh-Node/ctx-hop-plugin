@@ -9,6 +9,14 @@ RATIO_NUM, RATIO_DEN = 4, 5
 TRUNC_NUM, TRUNC_DEN = 1, 2
 GROWTH_MIN_CHARS = 8000
 CHARS_PER_TOKEN_MAX = 8
+# An image travels as a data URL, which is the file encoded. Providers bill that part as a
+# bounded cost: a 48,633-byte PNG added about 66,000 characters here and about 1,300 billed
+# tokens. Count 1,600 tokens (above those readings, so the overlap budget stays conservative)
+# and the 6,400 characters that estimate implies, which is under the 8,000-character growth
+# floor, so one image is not a truncation flag.
+IMAGE_PART_TYPES = frozenset({"image", "image_url", "input_image"})
+IMAGE_STANDIN_TOKENS = 1600
+IMAGE_STANDIN_CHARS = IMAGE_STANDIN_TOKENS * 4
 SPIKE_MIN_TOKENS = 10_000
 SPIKE_RATIO_NUM, SPIKE_RATIO_DEN = 3, 2
 CONFIRM_NUM, CONFIRM_DEN = 9, 10
@@ -112,8 +120,20 @@ def confirms_suspect(suspect: Any, tokens: Optional[int], chars: Optional[int]) 
     )
 
 
-def extract_text_for_sizing(content: Any) -> str:
-    """Flatten string or structured list-of-parts message content into text for sizing."""
+def _image_part_count(content: Any) -> int:
+    if not isinstance(content, list):
+        return 0
+    return sum(
+        1 for item in content if isinstance(item, Mapping) and item.get("type") in IMAGE_PART_TYPES
+    )
+
+
+def extract_text_for_sizing(content: Any, *, images: str = "marker") -> str:
+    """Flatten string or structured list-of-parts message content into text for sizing.
+
+    ``images="marker"`` keeps a short ``[image]`` where a part was (headers, ``slide_fetch``).
+    ``images="omit"`` drops it, so the caller can add IMAGE_STANDIN_CHARS instead of the data URL.
+    """
     if content is None:
         return ""
     if isinstance(content, str):
@@ -124,6 +144,10 @@ def extract_text_for_sizing(content: Any) -> str:
             if isinstance(item, str):
                 parts.append(item)
             elif isinstance(item, Mapping):
+                if item.get("type") in IMAGE_PART_TYPES:
+                    if images == "marker":
+                        parts.append("[image]")
+                    continue
                 itype = item.get("type")
                 if itype in {"text", "input_text", "output_text"} and isinstance(item.get("text"), str):
                     parts.append(item["text"])
@@ -153,8 +177,9 @@ def estimate_text_tokens(text: str) -> int:
 def estimate_message_tokens(msg: Mapping[str, Any]) -> int:
     """Deterministic per-message token estimate including content and tool_calls."""
     total = 8  # role / framing overhead
-    content_text = extract_text_for_sizing(msg.get("content"))
-    total += estimate_text_tokens(content_text)
+    content = msg.get("content")
+    total += estimate_text_tokens(extract_text_for_sizing(content, images="omit"))
+    total += _image_part_count(content) * IMAGE_STANDIN_TOKENS
     tool_calls = msg.get("tool_calls")
     if isinstance(tool_calls, list) and tool_calls:
         try:
@@ -179,7 +204,9 @@ def estimate_request_chars(messages: Iterable[Mapping[str, Any]]) -> int:
     for msg in messages:
         if not isinstance(msg, Mapping):
             continue
-        total += len(str(msg.get("role", ""))) + len(extract_text_for_sizing(msg.get("content")))
+        content = msg.get("content")
+        total += len(str(msg.get("role", ""))) + len(extract_text_for_sizing(content, images="omit"))
+        total += _image_part_count(content) * IMAGE_STANDIN_CHARS
         tool_calls = msg.get("tool_calls")
         if tool_calls:
             try:
