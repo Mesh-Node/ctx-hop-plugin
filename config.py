@@ -95,12 +95,12 @@ def _load_yaml_dict(path: Path) -> dict[str, Any]:
         return loaded if isinstance(loaded, dict) else {}
     except Exception:
         pass
-    # Kept on purpose. PyYAML is the public loader; hermes_yaml is the fallback when that
-    # import is missing. Catalog validation warns on this private import. The marketplace
-    # note names the warning instead of dropping config reads on a checkout without PyYAML.
+    # PyYAML is not a declared Hermes dependency; ruamel.yaml is. Without this second reader, a Hermes
+    # runtime that lacks PyYAML would read no settings and every profile would fall back to dry_run.
     try:
-        import hermes_yaml as hyaml  # type: ignore[import-not-found]
-        loaded = hyaml.safe_load(raw)
+        from ruamel.yaml import YAML  # type: ignore[import-not-found]
+
+        loaded = YAML(typ="safe", pure=True).load(raw)
         return loaded if isinstance(loaded, dict) else {}
     except Exception:
         return {}

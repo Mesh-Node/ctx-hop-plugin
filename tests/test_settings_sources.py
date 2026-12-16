@@ -112,6 +112,26 @@ def test_a_setting_saved_by_hermes_reaches_the_engine_hermes_loads(kit):
     assert len(framed) < len(request) / 2 and kit.state().slide_count == 1
 
 
+def test_settings_are_read_on_a_runtime_without_pyyaml(tmp_path, monkeypatch):
+    import sys
+
+    (tmp_path / "config.yaml").write_text(
+        f"plugins:\n  entries:\n    {PLUGIN_NAME}:\n      settings:\n        overlap_max_tokens: 9000\n"
+        "ctx_hop:\n  mode: active\n  overlap_max_fraction: 0.2\n",
+        encoding="utf-8",
+    )
+    with_pyyaml = load_hop_config(tmp_path)
+
+    monkeypatch.setitem(sys.modules, "yaml", None)  # `import yaml` now raises ImportError
+    without_pyyaml = load_hop_config(tmp_path)
+
+    assert without_pyyaml == with_pyyaml
+    assert (without_pyyaml.mode, without_pyyaml.overlap_max_tokens, without_pyyaml.overlap_max_fraction) == ("active", 9000, 0.2)
+
+    (tmp_path / "config.yaml").write_text("ctx_hop: [unclosed\n", encoding="utf-8")
+    assert load_hop_config(tmp_path) == HopConfig(), "a file neither reader can parse gives the defaults"
+
+
 def test_install_sh_mode_lands_where_it_will_be_read(tmp_path):
     home = tmp_path / "home"
     home.mkdir()
