@@ -23,19 +23,21 @@ Works on macOS and Linux (including Arch / Omarchy).
 Options:
   --profile <name>    Target Hermes profile (default: $HERMES_HOME or ~/.hermes).
                       Use "default" for ~/.hermes, or e.g. "hop64" for ~/.hermes/profiles/hop64.
-  --apply-config      Back up config.yaml and configure:
-                        context.engine: local-attention-layer
-                        compression.enabled: false
-                        local_attention_layer.mode: <dry_run|active>
-                      and ensure local-attention-layer is in plugins.enabled. A mode already set
-                      through Hermes's settings editor is updated too, since that one is read first.
-                      An existing ctx_hop: section (the plugin's name through 0.2.0) is carried
-                      over to local_attention_layer: with its values unchanged.
+  --apply-config      Back up config.yaml, then run these hermes commands for the target profile:
+                        hermes plugins enable local-attention-layer
+                        hermes config set context.engine local-attention-layer
+                        hermes config set compression.enabled false
+                        hermes config set plugins.entries.local-attention-layer.settings.mode <mode>
+                      Each command changes only its own key and keeps the rest of config.yaml,
+                      comments included. An existing ctx_hop: section (the plugin's name through
+                      0.2.0) is left as it is; the engine still reads it.
   --mode <mode>       Mode for --apply-config: dry_run (default) or active.
   --status            Show installation, config, and frames.jsonl telemetry status.
   --uninstall         Remove the plugins/local-attention-layer symlink (keeps logs/state).
   --purge             With --uninstall, also remove the plugin's data folder (state and logs).
   -h, --help          Show this help message.
+
+--apply-config and --status run the hermes command from PATH, or the one named by $HERMES_BIN.
 EOF
 }
 
@@ -113,25 +115,15 @@ resolve_target_home() {
   fi
 }
 
-find_python() {
-  local base_root candidate
-  base_root="$(resolve_base_root)"
-  for candidate in \
-    "${base_root}"/installs/*/environments/*/venv/bin/python \
-    "${HOME}"/.hermes/installs/*/environments/*/venv/bin/python \
-    "${base_root}/hermes-agent/.venv/bin/python" \
-    "${HOME}/.hermes/hermes-agent/.venv/bin/python"; do
-    if [[ -x "$candidate" ]]; then
-      printf '%s\n' "$candidate"
-      return 0
-    fi
-  done
-  if command -v python3 >/dev/null 2>&1; then
-    command -v python3
-    return 0
+find_hermes() {
+  if [[ -n "${HERMES_BIN:-}" ]]; then
+    printf '%s\n' "$HERMES_BIN"
+  elif command -v hermes >/dev/null 2>&1; then
+    command -v hermes
+  else
+    echo "Error: the hermes command is not on PATH. Set HERMES_BIN to its path." >&2
+    exit 1
   fi
-  echo "Error: python3 not found" >&2
-  exit 1
 }
 
 TARGET_HOME="$(resolve_target_home)"
@@ -144,6 +136,28 @@ if [[ ! -e "$DATA_DIR" && -f "${TARGET_HOME}/${LEGACY_NAME}/state.sqlite3" ]]; t
   DATA_DIR="${TARGET_HOME}/${LEGACY_NAME}"
 fi
 CONFIG_PATH="${TARGET_HOME}/config.yaml"
+
+HERMES_CMD=""
+if [[ "$APPLY_CONFIG" -eq 1 ]]; then
+  # Resolved before anything changes, so a missing hermes stops the script with nothing half done.
+  HERMES_CMD="$(find_hermes)"
+fi
+
+# Read one key with `hermes config get`. Prints the value; returns non-zero when the key is not set.
+config_get() {
+  HERMES_HOME="$TARGET_HOME" "$HERMES_CMD" config get "$1" </dev/null 2>/dev/null
+}
+
+# Run one hermes command for the target home. Its output is shown only when it fails.
+run_hermes() {
+  local out
+  if ! out="$(HERMES_HOME="$TARGET_HOME" "$HERMES_CMD" "$@" </dev/null 2>&1)"; then
+    printf '%s\n' "$out" >&2
+    echo "Error: 'hermes $*' failed for ${TARGET_HOME}" >&2
+    exit 1
+  fi
+  echo "  hermes $*"
+}
 
 if [[ "$SHOW_STATUS" -eq 1 ]]; then
   echo "Target home : ${TARGET_HOME}"
@@ -164,38 +178,24 @@ if [[ "$SHOW_STATUS" -eq 1 ]]; then
   else
     echo "Frames log  : none"
   fi
-  if [[ -f "$CONFIG_PATH" ]]; then
-    PY_BIN="$(find_python)"
-    "$PY_BIN" - "$CONFIG_PATH" <<'PY'
-import sys
-from pathlib import Path
-p = Path(sys.argv[1])
-try:
-    try:
-        import yaml
-    except ImportError:
-        _hermes_repo = Path.home() / ".hermes" / "hermes-agent"
-        if _hermes_repo.is_dir() and str(_hermes_repo) not in sys.path:
-            sys.path.insert(0, str(_hermes_repo))
-        import hermes_yaml as yaml
-    data = yaml.safe_load(p.read_text(encoding="utf-8-sig")) or {}
-except Exception as exc:
-    print(f"Config      : unreadable ({exc})")
-    sys.exit(0)
-ctx_eng = (data.get("context") or {}).get("engine")
-comp_en = (data.get("compression") or {}).get("enabled")
-# Same order as settings_sources() in config.py: the first place that sets mode supplies it.
-def _map(value):
-    return value if isinstance(value, dict) else {}
-managed = _map(_map(_map(_map(data.get("plugins")).get("entries")).get("local-attention-layer")).get("settings"))
-sources = [("plugins.entries.local-attention-layer.settings", managed),
-           ("local_attention_layer", _map(data.get("local_attention_layer"))),
-           ("ctx_hop", _map(data.get("ctx_hop")))]
-where, hop_mode = next(((name, src["mode"]) for name, src in sources if src.get("mode") is not None), ("default", "dry_run"))
-print(f"Config      : context.engine={ctx_eng!r}, compression.enabled={comp_en!r}, mode={hop_mode!r} (from {where})")
-PY
-  else
+  if [[ ! -f "$CONFIG_PATH" ]]; then
     echo "Config      : ${CONFIG_PATH} (missing)"
+  elif ! HERMES_CMD="$(find_hermes 2>/dev/null)"; then
+    echo "Config      : not read (the hermes command is not on PATH; set HERMES_BIN)"
+  else
+    ctx_eng="$(config_get context.engine || echo unset)"
+    comp_en="$(config_get compression.enabled || echo unset)"
+    # Same order as settings_sources() in config.py: the first place that sets mode supplies it.
+    where="default"
+    hop_mode="dry_run"
+    for source in "plugins.entries.${PLUGIN_NAME}.settings" "local_attention_layer" "ctx_hop"; do
+      if value="$(config_get "${source}.mode")" && [[ -n "$value" ]]; then
+        where="$source"
+        hop_mode="$value"
+        break
+      fi
+    done
+    echo "Config      : context.engine='${ctx_eng}', compression.enabled=${comp_en}, mode='${hop_mode}' (from ${where})"
   fi
   exit 0
 fi
@@ -220,8 +220,9 @@ fi
 mkdir -p "${TARGET_HOME}/plugins"
 
 # A symlink at plugins/ctx-hop is this script's own link from before the rename. Left in place, the same
-# code would load twice under two names, so it is replaced by the new link. A real directory there came
-# from `hermes plugins install` and is left alone.
+# code would load twice under two names, so it is replaced by the new link. Hermes does not remove a link
+# that points outside its plugins folder (`hermes plugins remove` says to delete the link), so the script
+# deletes its own link. A real directory there came from `hermes plugins install` and is left alone.
 if [[ -L "$LEGACY_DEST" ]]; then
   rm -f "$LEGACY_DEST"
   echo "Removed old symlink: ${LEGACY_DEST}"
@@ -247,84 +248,18 @@ else
 fi
 
 if [[ "$APPLY_CONFIG" -eq 1 ]]; then
-  PY_BIN="$(find_python)"
   if [[ -f "$CONFIG_PATH" ]]; then
     ts="$(date +%Y%m%dT%H%M%S)"
     cp "$CONFIG_PATH" "${CONFIG_PATH}.bak-${PLUGIN_NAME}-${ts}"
     echo "Backed up config: ${CONFIG_PATH}.bak-${PLUGIN_NAME}-${ts}"
   fi
-  "$PY_BIN" - "$CONFIG_PATH" "$MODE" <<'PY'
-import sys
-from pathlib import Path
-
-cfg_path = Path(sys.argv[1])
-mode = sys.argv[2]
-
-try:
-    import yaml
-except ImportError:
-    import sys as _sys
-    _hermes_repo = Path.home() / ".hermes" / "hermes-agent"
-    if _hermes_repo.is_dir() and str(_hermes_repo) not in _sys.path:
-        _sys.path.insert(0, str(_hermes_repo))
-    import hermes_yaml as yaml
-
-if cfg_path.is_file():
-    loaded = yaml.safe_load(cfg_path.read_text(encoding="utf-8-sig"))
-    data = loaded if isinstance(loaded, dict) else {}
-else:
-    data = {}
-
-ctx = data.setdefault("context", {})
-if not isinstance(ctx, dict):
-    ctx = {}
-    data["context"] = ctx
-NAME, LEGACY_NAME = "local-attention-layer", "ctx-hop"
-SECTION, LEGACY_SECTION = "local_attention_layer", "ctx_hop"
-ctx["engine"] = NAME
-
-comp = data.setdefault("compression", {})
-if not isinstance(comp, dict):
-    comp = {}
-    data["compression"] = comp
-comp["enabled"] = False
-
-# Settings an older install wrote under ctx_hop move to the new section name with their values unchanged.
-if not (isinstance(data.get(SECTION), dict) and data.get(SECTION)) and isinstance(data.get(LEGACY_SECTION), dict):
-    data[SECTION] = data.pop(LEGACY_SECTION)
-hop = data.setdefault(SECTION, {})
-if not isinstance(hop, dict):
-    hop = {}
-    data[SECTION] = hop
-hop["mode"] = mode
-
-# context.engine loads the engine on its own. The /hop command and the dashboard routes come from the
-# general plugin system, which only loads plugins named in plugins.enabled.
-plugins = data.get("plugins")
-if not isinstance(plugins, dict):
-    plugins = {}
-    data["plugins"] = plugins
-if not isinstance(plugins.get("enabled"), list):
-    plugins["enabled"] = []
-# One enabled copy: the old name leaves the list as the new one enters it.
-plugins["enabled"] = [p for p in plugins["enabled"] if p != LEGACY_NAME]
-if NAME not in plugins["enabled"]:
-    plugins["enabled"].append(NAME)
-disabled = plugins.get("disabled")
-if isinstance(disabled, list) and NAME in disabled:
-    plugins["disabled"] = [p for p in disabled if p != NAME]
-
-# A mode set through Hermes's settings editor is read before the section above. Where one is set,
-# --mode has to land there as well, or it would have no effect.
-entries = plugins.get("entries")
-managed = ((entries.get(NAME) or {}).get("settings") if isinstance(entries, dict) and isinstance(entries.get(NAME), dict) else None)
-if isinstance(managed, dict) and managed.get("mode") is not None:
-    managed["mode"] = mode
-
-cfg_path.parent.mkdir(parents=True, exist_ok=True)
-cfg_path.write_text(yaml.safe_dump(data, sort_keys=False, allow_unicode=True), encoding="utf-8")
-print(f"Updated {cfg_path}: context.engine={NAME!r}, compression.enabled=False, {SECTION}.mode={mode!r}")
-PY
+  echo "Setting config through the hermes CLI (only these keys change):"
+  # plugins.enabled registers /hop and the dashboard routes; context.engine loads the engine.
+  run_hermes plugins enable "$PLUGIN_NAME" --no-allow-tool-override
+  run_hermes config set context.engine "$PLUGIN_NAME"
+  run_hermes config set compression.enabled false
+  # Hermes keeps plugin settings under plugins.entries.<plugin>.settings, the first place the engine reads.
+  run_hermes config set "plugins.entries.${PLUGIN_NAME}.settings.mode" "$MODE"
 fi
 
-echo "Done. Next: restart or reload Hermes Desktop plugins if open."
+echo "Done. Next: restart the gateway, and restart Hermes Desktop if it is open."

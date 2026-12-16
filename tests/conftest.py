@@ -177,3 +177,40 @@ class Kit:
 @pytest.fixture
 def kit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Kit:
     return Kit(tmp_path, monkeypatch)
+
+
+# The hermes commands install.sh --apply-config runs, in order, with the mode as the last word.
+APPLY_CONFIG_CALLS = (
+    "plugins enable local-attention-layer --no-allow-tool-override",
+    "config set context.engine local-attention-layer",
+    "config set compression.enabled false",
+    "config set plugins.entries.local-attention-layer.settings.mode {mode}",
+)
+
+
+@pytest.fixture
+def hermes_standin(tmp_path: Path) -> SimpleNamespace:
+    """``HERMES_BIN`` for install.sh: tests/hermes_cli_standin.py run by this interpreter.
+
+    ``env`` goes into the install.sh environment; ``calls()`` lists the hermes calls it made, and
+    ``changes()`` the same without the ``config get`` reads.
+    """
+    import shlex
+
+    bin_dir = tmp_path / "standin-bin"
+    bin_dir.mkdir()
+    script = bin_dir / "hermes"
+    standin = REPO_ROOT / "tests" / "hermes_cli_standin.py"
+    script.write_text(f'#!/bin/bash\nexec {shlex.quote(sys.executable)} {shlex.quote(str(standin))} "$@"\n',
+                      encoding="utf-8")
+    script.chmod(0o755)
+    log = tmp_path / "hermes-calls.log"
+
+    def calls() -> list[str]:
+        return log.read_text(encoding="utf-8").splitlines() if log.is_file() else []
+
+    def changes() -> list[str]:
+        return [c for c in calls() if not c.startswith("config get ")]
+
+    return SimpleNamespace(env={"HERMES_BIN": str(script), "LAL_HERMES_LOG": str(log)}, calls=calls,
+                           changes=changes, expected=lambda mode: [c.format(mode=mode) for c in APPLY_CONFIG_CALLS])

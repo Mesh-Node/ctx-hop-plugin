@@ -31,8 +31,6 @@ State lives in `<hermes_home>/local-attention-layer/state.sqlite3`. One line per
 
 ## Requirements in `config.yaml`
 
-`install.sh --apply-config` sets all of these and backs the file up first. It rewrites the file through a YAML dump, so comments and key order in that file are not preserved; the backup keeps the original.
-
 ```yaml
 context:
   engine: local-attention-layer     # loads the engine
@@ -40,9 +38,22 @@ compression:
   enabled: false                    # nothing is summarized; the frame is the only shrink
 plugins:
   enabled: [local-attention-layer]  # registers /hop and the dashboard routes
-local_attention_layer:
-  mode: dry_run                     # or: active
+  entries:
+    local-attention-layer:
+      settings:
+        mode: dry_run               # or: active
 ```
+
+`install.sh --apply-config` sets these with the Hermes commands that own them, after saving a backup of `config.yaml`:
+
+```bash
+hermes plugins enable local-attention-layer --no-allow-tool-override
+hermes config set context.engine local-attention-layer
+hermes config set compression.enabled false
+hermes config set plugins.entries.local-attention-layer.settings.mode dry_run
+```
+
+Each command changes its own key and keeps the rest of the file, comments included.
 
 `hop_fetch` is offered to the model only on platforms whose toolset list includes `context_engine` (`platform_toolsets` in `config.yaml`).
 
@@ -59,7 +70,7 @@ local_attention_layer:
 Each setting is read from the first of these places that sets it:
 
 1. `plugins.entries.local-attention-layer.settings`, where Hermes keeps plugin settings. The Desktop plugin settings and `hermes plugins config local-attention-layer` write here.
-2. `local_attention_layer:`, a section of its own, as in the block above. `hermes config set local_attention_layer.mode active` writes here.
+2. `local_attention_layer:`, a section of its own. `hermes config set local_attention_layer.mode active` writes here.
 3. `ctx_hop:`, that section's name through 0.2.0.
 
 They are read setting by setting, so changing one in the editor leaves the others where they were set. Hermes's settings editor shows only what was set through it: a mode set in a section shows there as the default.
@@ -102,10 +113,10 @@ Install one reviewed commit, then turn the engine on in dry run. `<sha>` is the 
 hermes plugins install https://github.com/Mesh-Node/ctx-hop-plugin --ref <sha> --enable
 hermes config set context.engine local-attention-layer
 hermes config set compression.enabled false
-hermes config set local_attention_layer.mode dry_run
+hermes config set plugins.entries.local-attention-layer.settings.mode dry_run
 ```
 
-Restart the gateway afterwards so it loads the plugin. Leave `local_attention_layer.mode` at `dry_run` until the shadow cuts in `local-attention-layer/frames.jsonl` look right.
+Restart the gateway afterwards so it loads the plugin. Leave `mode` at `dry_run` until the shadow cuts in `local-attention-layer/frames.jsonl` look right.
 
 What this plugin does on a machine: no network calls, no shell commands, no child processes, no credentials, no telemetry, no self-update. It reads the session transcript through the Hermes store and writes only `state.sqlite3` and `frames.jsonl` in its data folder, `<hermes_home>/local-attention-layer/`. `frames.jsonl` holds the frame header text, which quotes the start of the user's request. In `active` mode it changes which stored rows each outgoing request carries.
 
@@ -124,7 +135,7 @@ Then restart the gateway. Two things are left where they are, and both keep work
 - **Settings.** A `ctx_hop:` section is still read, setting by setting, for anything not set in the two newer places (see [Settings](#settings)), so a profile set to `ctx_hop.mode: active` stays active.
 - **Data.** A home that already holds `ctx-hop/state.sqlite3` and has no `local-attention-layer/` folder keeps using `ctx-hop/`. A session that was already cut keeps its cursor and its header, and its next request is the same frame. Nothing is moved or copied.
 
-To finish the move by hand, stop the gateway, rename the folder `ctx-hop` to `local-attention-layer`, and rename the section `ctx_hop:` to `local_attention_layer:`. `install.sh --apply-config` renames the section for you and replaces a `plugins/ctx-hop` symlink it made earlier; it leaves a copy installed by `hermes plugins install` alone.
+To finish the move by hand, stop the gateway, rename the folder `ctx-hop` to `local-attention-layer`, and rename the section `ctx_hop:` to `local_attention_layer:`. `install.sh --apply-config` deletes a `plugins/ctx-hop` symlink it made earlier, since `hermes plugins remove` leaves a link that points outside the plugins folder. It leaves the `ctx_hop:` section, and a copy installed by `hermes plugins install`, as they are. `plugins.enabled` can keep the name `ctx-hop` after that link is gone; no plugin is installed under it, so nothing loads.
 
 ## Installing on Omarchy (Arch Linux)
 
@@ -137,13 +148,13 @@ cd ~/Projects/local-attention-layer
 ## Running tests
 
 ```bash
-./run_tests.sh                    # 65 tests, including two that drive a real AIAgent turn loop
+./run_tests.sh                    # 68 tests, including two that drive a real AIAgent turn loop
 ./run_tests.sh -k "d1_ or d4_"    # pytest arguments pass through
 ./run_tests.sh --e2e active 600   # the end-to-end script alone, with its request-by-request report
 ./run_tests.sh --e2e dry_run
 ```
 
-`run_tests.sh` unsets `HERMES_HOME`; every test builds a scratch home. `tests/e2e_wire.py` starts a local scripted model endpoint on a free port, runs real turns with the real store and the real `read_file` and `hop_fetch` tools, and checks what Hermes put on the wire. `tests/test_upgrade_from_ctx_hop.py` covers a home that began under the old name. `tests/test_settings_sources.py` saves settings with Hermes's own writer and reads them back through the engine.
+`run_tests.sh` unsets `HERMES_HOME`; every test builds a scratch home. `tests/e2e_wire.py` starts a local scripted model endpoint on a free port, runs real turns with the real store and the real `read_file` and `hop_fetch` tools, and checks what Hermes put on the wire. `tests/test_upgrade_from_ctx_hop.py` covers a home that began under the old name. `tests/test_settings_sources.py` saves settings with Hermes's own writer and reads them back through the engine. `tests/test_install_sh_config.py` runs `install.sh --apply-config` and checks that only its own keys change. The install.sh tests point it at `tests/hermes_cli_standin.py`, which runs Hermes's own `config get` and `config set` code and records `plugins enable`; `LAL_HERMES_REAL_ENABLE=1` runs Hermes's enable as well, and each scratch home then prepares Hermes's isolated runtime (about 700 MB).
 
 `docs/FIX-REPORT.md` records the defects found in version 0.1.0, the fixes in 0.2.0 and how to verify each. It uses the names the plugin had then.
 

@@ -117,12 +117,12 @@ def test_hop_status_reads_a_session_from_the_old_folder(kit):
     assert out.startswith(f"{NEW_NAME} [") and "slides=1" in out and "mode=active" in out
 
 
-def _install(home: Path, *args: str) -> subprocess.CompletedProcess:
-    env = {**os.environ, "HERMES_HOME": str(home)}
+def _install(home: Path, *args: str, env: dict | None = None) -> subprocess.CompletedProcess:
+    env = {**os.environ, "HERMES_HOME": str(home), **(env or {})}
     return subprocess.run(["bash", str(REPO_ROOT / "install.sh"), *args], env=env, capture_output=True, text=True)
 
 
-def test_install_sh_carries_an_old_symlink_install_over(tmp_path):
+def test_install_sh_carries_an_old_symlink_install_over(tmp_path, hermes_standin):
     home = tmp_path / "home"
     (home / "plugins").mkdir(parents=True)
     (home / "plugins" / OLD_NAME).symlink_to(REPO_ROOT)  # what install.sh made before the rename
@@ -135,36 +135,40 @@ def test_install_sh_carries_an_old_symlink_install_over(tmp_path):
         encoding="utf-8",
     )
 
-    res = _install(home, "--apply-config", "--mode", "active")
+    res = _install(home, "--apply-config", "--mode", "active", env=hermes_standin.env)
     assert res.returncode == 0, res.stderr
+    assert hermes_standin.changes() == hermes_standin.expected("active")
     assert "Removed old symlink" in res.stdout and "Installed symlink" in res.stdout
     assert not (home / "plugins" / OLD_NAME).exists() and not (home / "plugins" / OLD_NAME).is_symlink()
     assert (home / "plugins" / NEW_NAME).is_symlink()
 
     cfg = yaml.safe_load((home / "config.yaml").read_text(encoding="utf-8"))
     assert cfg["context"]["engine"] == NEW_NAME
-    assert "ctx_hop" not in cfg
-    assert cfg["local_attention_layer"] == {"mode": "active", "overlap_max_tokens": 12000}, "values carried over unchanged"
-    assert cfg["plugins"]["enabled"] == ["some-other-plugin", NEW_NAME]
-    assert load_hop_config(home).overlap_max_tokens == 12_000
+    assert cfg["ctx_hop"] == {"mode": "active", "overlap_max_tokens": 12000}, "the old section is left as it is"
+    assert "local_attention_layer" not in cfg
+    assert cfg["plugins"]["entries"][NEW_NAME]["settings"]["mode"] == "active"
+    assert "some-other-plugin" in cfg["plugins"]["enabled"]
+    loaded = load_hop_config(home)
+    assert loaded.mode == "active" and loaded.overlap_max_tokens == 12_000, "ctx_hop still supplies what is not set elsewhere"
 
-    status = _install(home, "--status")
+    status = _install(home, "--status", env=hermes_standin.env)
     assert f"Data folder : {home / OLD_NAME}" in status.stdout, "the existing data folder stays in use"
-    assert "mode='active' (from local_attention_layer)" in status.stdout
+    assert f"mode='active' (from plugins.entries.{NEW_NAME}.settings)" in status.stdout
     assert (home / OLD_NAME / "state.sqlite3").is_file()
 
 
-def test_install_sh_leaves_an_installed_copy_under_the_old_name_alone(tmp_path):
+def test_install_sh_leaves_an_installed_copy_under_the_old_name_alone(tmp_path, hermes_standin):
     home = tmp_path / "home"
     old_copy = home / "plugins" / OLD_NAME
     old_copy.mkdir(parents=True)  # a real directory: what `hermes plugins install` leaves
     (old_copy / "plugin.yaml").write_text("name: ctx-hop\n", encoding="utf-8")
 
-    res = _install(home)
+    res = _install(home, env=hermes_standin.env)
     assert res.returncode == 0, res.stderr
     assert "hermes plugins remove ctx-hop" in res.stdout
+    assert hermes_standin.calls() == [], "without --apply-config the config is not touched"
     assert (old_copy / "plugin.yaml").is_file(), "an installed copy is never removed by this script"
     assert (home / "plugins" / NEW_NAME).is_symlink()
 
-    status = _install(home, "--status")
+    status = _install(home, "--status", env=hermes_standin.env)
     assert "Old install" in status.stdout

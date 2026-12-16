@@ -132,12 +132,12 @@ def test_settings_are_read_on_a_runtime_without_pyyaml(tmp_path, monkeypatch):
     assert load_hop_config(tmp_path) == HopConfig(), "a file neither reader can parse gives the defaults"
 
 
-def test_install_sh_mode_lands_where_it_will_be_read(tmp_path):
+def test_install_sh_mode_lands_where_it_will_be_read(tmp_path, hermes_standin):
     home = tmp_path / "home"
     home.mkdir()
     (home / "config.yaml").write_text(
         f"plugins:\n  entries:\n    {PLUGIN_NAME}:\n      settings:\n        mode: dry_run\n", encoding="utf-8")
-    env = {**os.environ, "HERMES_HOME": str(home)}
+    env = {**os.environ, "HERMES_HOME": str(home), **hermes_standin.env}
 
     res = subprocess.run(["bash", str(REPO_ROOT / "install.sh"), "--apply-config", "--mode", "active"],
                          env=env, capture_output=True, text=True)

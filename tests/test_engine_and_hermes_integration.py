@@ -672,14 +672,14 @@ def test_desktop_reconcile_and_dashboard_plugin_api(tmp_path, monkeypatch):
     assert r_bad.status_code == 400
 
 
-def test_install_sh_against_scratch_hermes_home(tmp_path):
+def test_install_sh_against_scratch_hermes_home(tmp_path, hermes_standin):
     scratch_home = tmp_path / "scratch-hermes"
     (scratch_home / "profiles" / "hop64").mkdir(parents=True)
     (scratch_home / "profiles" / "hop64" / "config.yaml").write_text(
         "model:\n  default: hop64:latest\ncompression:\n  enabled: true\n",
         encoding="utf-8",
     )
-    env = {**os.environ, "HERMES_HOME": str(scratch_home)}
+    env = {**os.environ, "HERMES_HOME": str(scratch_home), **hermes_standin.env}
 
     res_install = subprocess.run(
         ["bash", str(REPO_ROOT / "install.sh"), "--profile", "hop64", "--apply-config", "--mode", "dry_run"],
@@ -698,8 +698,9 @@ def test_install_sh_against_scratch_hermes_home(tmp_path):
     cfg = yaml.safe_load((scratch_home / "profiles" / "hop64" / "config.yaml").read_text(encoding="utf-8"))
     assert cfg["context"]["engine"] == "local-attention-layer"
     assert cfg["compression"]["enabled"] is False
-    assert cfg["local_attention_layer"]["mode"] == "dry_run"
-    assert "local-attention-layer" in cfg["plugins"]["enabled"], "/hop is only registered for an enabled plugin"
+    assert cfg["plugins"]["entries"]["local-attention-layer"]["settings"]["mode"] == "dry_run"
+    assert cfg["model"]["default"] == "hop64:latest", "keys install.sh does not own are left as they were"
+    assert hermes_standin.changes() == hermes_standin.expected("dry_run"), "/hop is only registered for an enabled plugin"
 
     res_status = subprocess.run(
         ["bash", str(REPO_ROOT / "install.sh"), "--profile", "hop64", "--status"],
