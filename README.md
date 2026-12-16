@@ -4,7 +4,7 @@
 
 Signed GarageAGI.
 
-**Long chats without the wall: a sliding attention window for Hermes that keeps every message on disk and sends the model the part it needs.**
+**Unbounded context, through a local attention layer: the transcript on disk has no length limit, and each request is the window the model needs.**
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 [![Hermes >= 1.0.0](https://img.shields.io/badge/Hermes-%E2%89%A5%201.0.0-6f42c1)](https://github.com/NousResearch/hermes-agent)
