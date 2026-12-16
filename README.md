@@ -2,7 +2,7 @@
 
 Signed GarageAGI.
 
-A sliding attention window for Hermes 1.0.0 and later, packaged as one plugin: a `ContextEngine`, the `/hop` slash command, a dashboard API (`dashboard/plugin_api.py`) and a Desktop pane (`desktop/plugin.js`). It uses documented plugin hooks only, so `hermes update` leaves it in place.
+A sliding attention window for Hermes 1.0.0 and later, packaged as one plugin: a `ContextEngine`, the `/hop` slash command, a dashboard API (`dashboard/plugin_api.py`) and a Desktop status chip with a Hop Window (`desktop/plugin.js`). It uses documented plugin hooks only, so `hermes update` leaves it in place.
 
 The transcript on disk is the memory. The request Hermes sends is the attention frame. This plugin never rewrites the transcript; it chooses which stored rows each request carries.
 
@@ -104,6 +104,14 @@ A manual `/compress` (and the desktop's `/new` inside a Bot Chat, which Hermes t
 | `compress_requested` | Hermes called `compress()` | `shadow` |
 
 In `align`, `mapped` should equal `request_rows` minus any prefill rows, and `unmapped` should equal the number of prefill rows.
+
+## In the Desktop app
+
+The engine runs in the gateway, so the Desktop app is only a view of it. The status-bar chip reads `Hop <fill>%` for the focused chat, with the slide count and `ACT` or `DRY` once the engine has seen the session. Click the chip, or run **Local Attention Layer: Open Hop Window** from the command palette, to open the Hop Window: fill against the window, the cut line, the cursor, the recent frame log, and buttons to switch the chat's mode or arm one slide for the next call.
+
+Closing the Hop Window closes that tile only. The chip stays, and the engine keeps framing requests. A Desktop app without `host.openWorkspace` gets the Hop Window as a docked pane instead; there, closing the pane turns off the plugin's Desktop half, and Capabilities → Plugins turns it back on.
+
+After installing a new version, use Rescan in Capabilities → Plugins, or restart the app, so the app copies the new `desktop/` half.
 
 ## Installing on another node
 

@@ -48,7 +48,9 @@ def test_register_registers_every_tool_the_manifest_declares():
     assert ctx.engines == [engine] and ctx.commands == ["hop"]
 
 
-def test_the_registered_handler_answers_with_an_error_when_no_session_is_bound():
+def test_the_registered_handler_answers_with_an_error_when_no_session_is_bound(tmp_path, monkeypatch):
+    # The handler logs each call to <home>/ctx-hop/frames.jsonl; keep it out of the real home.
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     ctx = _RecordingContext()
     ctx_hop_plugin.register(ctx)
     handler = ctx.tools["hop_fetch"]["handler"]

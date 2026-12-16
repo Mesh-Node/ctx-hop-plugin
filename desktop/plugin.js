@@ -1,6 +1,13 @@
 // Local Attention Layer, Desktop half — plain ESM, zero build step.
 // Auto-reconciled from <hermes_home>/plugins/local-attention-layer/desktop/plugin.js.
+//
+// The engine runs in the gateway. This half only shows it: a status-bar chip that is always there,
+// and a Hop Window opened on demand from that chip or the command palette. The Hop Window is an
+// on-demand workspace tile (host.openWorkspace) with its own close handler, so closing it closes
+// the tile and nothing else. A docked pane would not work here: Hermes turns a single-pane plugin
+// off when that pane is closed, which also removed the chip and read as the protocol stopping.
 
+import * as sdk from '@hermes/plugin-sdk'
 import {
   PALETTE_AREA,
   PANES_AREA,
@@ -21,11 +28,26 @@ function jsx(type, props, key) {
 }
 const jsxs = jsx
 
+const PLUGIN_ID = 'local-attention-layer'
+const WINDOW_TITLE = 'Hop Window'
+// host.openWorkspace id; the host names the tile's pane `plugin-workspace:<id>`.
+const WINDOW_KEY = PLUGIN_ID
+const WINDOW_PANE_ID = `plugin-workspace:${WINDOW_KEY}`
+// Docked pane for desktops that predate host.openWorkspace; contributed pane ids are `<plugin>:<pane>`.
 const PANE_ID = 'attention'
+const LEGACY_PANE_ID = `${PLUGIN_ID}:${PANE_ID}`
 const POLL_MS = 4000
 
 function pickSessionId(storedId, runtimeId) {
   return storedId || runtimeId || ''
+}
+
+// Both stores are read on every render. `a() || b()` would skip the second hook whenever the first
+// has a value, and React fails a component whose hook count changes between renders.
+function useFocusedProfile() {
+  const focusedProfile = useValue(host.state.focusedSessionProfile)
+  const appProfile = useValue(host.state.profile)
+  return focusedProfile || appProfile || 'default'
 }
 
 function readUsageNumbers(usage) {
@@ -50,7 +72,7 @@ function formatNum(n) {
 function HopPane({ ctx }) {
   const runtimeSid = useValue(host.state.focusedSessionId)
   const storedSid = useValue(host.state.focusedStoredSessionId)
-  const profile = useValue(host.state.focusedSessionProfile) || useValue(host.state.profile) || 'default'
+  const profile = useFocusedProfile()
   const usage = useValue(host.state.focusedUsage)
   const gateway = useValue(host.state.gateway)
 
@@ -310,10 +332,10 @@ function HopPane({ ctx }) {
   })
 }
 
-function HopStatusChip({ ctx }) {
+function HopStatusChip({ ctx, onOpen }) {
   const runtimeSid = useValue(host.state.focusedSessionId)
   const storedSid = useValue(host.state.focusedStoredSessionId)
-  const profile = useValue(host.state.focusedSessionProfile) || useValue(host.state.profile) || 'default'
+  const profile = useFocusedProfile()
   const usage = useValue(host.state.focusedUsage)
   const sessionId = pickSessionId(storedSid, runtimeSid)
   const [label, setLabel] = useState('Hop --')
@@ -350,46 +372,95 @@ function HopStatusChip({ ctx }) {
 
   return jsx('button', {
     type: 'button',
+    title: `Local Attention Layer: open the ${WINDOW_TITLE}`,
     className: 'px-1.5 text-[0.6875rem] text-(--ui-text-tertiary) hover:text-(--ui-text-primary)',
     onClick: () => {
       haptic('tap')
-      host.notify({ kind: 'info', message: `${label} — open Hop Window pane for details` })
+      onOpen()
     },
     children: label,
   })
 }
 
+// One Hop Window per plugin load. A second open re-fronts the tile instead of stacking another one.
+function createHopWindow(ctx) {
+  let closeTile = null
+  const usesWorkspace = typeof host.openWorkspace === 'function'
+
+  const reveal = paneId => {
+    if (typeof host.revealPane === 'function') host.revealPane(paneId)
+  }
+
+  const open = () => {
+    if (!usesWorkspace) {
+      reveal(LEGACY_PANE_ID)
+      return
+    }
+    if (closeTile) {
+      reveal(WINDOW_PANE_ID)
+      return
+    }
+    const Icon = sdk.Codicon
+    try {
+      closeTile = host.openWorkspace(WINDOW_KEY, {
+        title: WINDOW_TITLE,
+        surface: 'tool-panel',
+        minWidth: '20rem',
+        tabLead: Icon ? () => createElement(Icon, { name: 'pulse', size: '0.8rem' }) : undefined,
+        onClose: () => {
+          closeTile = null
+        },
+        render: () => jsx(HopPane, { ctx }),
+      })
+    } catch (err) {
+      closeTile = null
+      host.notifyError(err, `Could not open the ${WINDOW_TITLE}`)
+    }
+  }
+
+  const dispose = () => {
+    const close = closeTile
+    closeTile = null
+    if (typeof close === 'function') close()
+  }
+
+  return { open, dispose, usesWorkspace }
+}
+
 export default {
-  id: 'local-attention-layer',
+  id: PLUGIN_ID,
   name: 'Local Attention Layer',
   defaultEnabled: true,
   register(ctx) {
-    ctx.registerMany([
-      {
-        id: PANE_ID,
-        area: PANES_AREA,
-        title: 'Hop Window',
-        data: { placement: 'right', width: '320px', collapsible: true },
-        render: () => jsx(HopPane, { ctx }),
-      },
+    const hopWindow = createHopWindow(ctx)
+    const contributions = [
       {
         id: 'status-chip',
         area: STATUSBAR_AREAS.right,
         order: 125,
-        render: () => jsx(HopStatusChip, { ctx }),
+        render: () => jsx(HopStatusChip, { ctx, onOpen: hopWindow.open }),
       },
       {
-        id: 'palette-refresh',
+        id: 'palette-open',
         area: PALETTE_AREA,
         data: {
-          id: 'local-attention-layer.refresh',
-          label: 'Local Attention Layer: Refresh Hop Window',
-          keywords: ['hop', 'context', 'window', 'slide'],
-          run: () => {
-            host.notify({ kind: 'info', message: 'Local Attention Layer is loaded. Check the Hop Window pane.' })
-          },
+          id: `${PLUGIN_ID}.open`,
+          label: `Local Attention Layer: Open ${WINDOW_TITLE}`,
+          keywords: ['hop', 'context', 'window', 'slide', 'attention'],
+          run: hopWindow.open,
         },
       },
-    ])
+    ]
+    if (!hopWindow.usesWorkspace) {
+      contributions.unshift({
+        id: PANE_ID,
+        area: PANES_AREA,
+        title: WINDOW_TITLE,
+        data: { placement: 'right', width: '320px', collapsible: true },
+        render: () => jsx(HopPane, { ctx }),
+      })
+    }
+    ctx.registerMany(contributions)
+    if (typeof ctx.onDispose === 'function') ctx.onDispose(hopWindow.dispose)
   },
 }
