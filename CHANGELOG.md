@@ -25,6 +25,7 @@ All notable changes to Local Attention Layer. Versions through 0.2.0 were named 
 - Every `frames.jsonl` line carries `ts` and the plugin `version`.
 - `/slide status` and `/slide active` name the configured slide line instead of a fixed 80%.
 - An attached image counts as a fixed stand-in (1,600 tokens), not as the characters of its data URL, so a vision result is not reported as a truncated prompt.
+- The catalog banner is the sample artwork, fitted to 1200×600.
 
 ## 0.3.2 — 2026-12-16
 

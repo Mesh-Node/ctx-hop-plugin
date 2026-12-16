@@ -1,4 +1,4 @@
-![Local Attention Layer for Hermes](https://raw.githubusercontent.com/Mesh-Node/ctx-hop-plugin/dc185ad0fef2f12415308c6385f479fe3fce8863/docs/media/banner.png)
+![Local Attention Layer for Hermes](https://raw.githubusercontent.com/Mesh-Node/ctx-hop-plugin/bbbb1601451885aed4641bf45892cb246b8ec8ab/docs/media/banner.png)
 
 # Local Attention Layer
 
