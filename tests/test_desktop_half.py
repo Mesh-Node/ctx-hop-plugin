@@ -285,6 +285,11 @@ assert.ok(ctx.restCalls.some(c => c.path === '/slide' && c.body && c.body.source
 palette['local-attention-layer.slide-now'].run()
 await tick()
 assert.ok(ctx.restCalls.some(c => c.path === '/slide' && c.body && c.body.source === 'palette'), 'the palette names itself')
+assert.ok(ctx.restCalls.length > 0, 'the window and the palette called the backend')
+for (const c of ctx.restCalls) {
+  assert.ok(!String(c.path).includes('profile='), `no request names a profile in its query: ${c.path}`)
+  assert.ok(!(c.body && Object.prototype.hasOwnProperty.call(c.body, 'profile')), `no request names a profile in its body: ${c.path}`)
+}
 
 calls.nextStates.push({ session: { ...activeRow, last_truncation_reason: 'tokens_fell_while_request_grew', last_truncation_at: 95 }, config: { mode: 'active' } }, frames, null, false)
 const flaggedText = JSON.stringify(render(paneElement))

@@ -137,13 +137,13 @@ function later(ctx, fn, ms) {
   return () => clearTimeout(id)
 }
 
-// The chat a palette command acts on: the one in focus.
+// The chat a palette command acts on: the one in focus. Requests never name a profile: ctx.rest goes
+// to the backend of the profile Hermes scopes this plugin to, and the backend serves only that one.
 function focusedTarget() {
   const state = host.state || {}
   const read = store => (store && typeof store.get === 'function' ? store.get() : undefined)
   return {
     sessionId: pickSessionId(read(state.focusedStoredSessionId), read(state.focusedSessionId)),
-    profile: read(state.focusedSessionProfile) || read(state.profile) || 'default',
   }
 }
 
@@ -158,7 +158,7 @@ async function armSlide(ctx, target, source) {
   try {
     const res = await ctx.rest('/slide', {
       method: 'POST',
-      body: { profile: target.profile, session_id: target.sessionId, source },
+      body: { session_id: target.sessionId, source },
     })
     haptic('tap')
     const dry = res && res.session && res.session.effective_mode === 'dry_run'
@@ -180,7 +180,7 @@ async function setMode(ctx, target, next) {
   try {
     const res = await ctx.rest('/mode', {
       method: 'POST',
-      body: { profile: target.profile, session_id: target.sessionId, mode: next },
+      body: { session_id: target.sessionId, mode: next },
     })
     haptic('tap')
     host.notify({
@@ -199,7 +199,7 @@ async function setMode(ctx, target, next) {
 async function switchMode(ctx, target) {
   if (needsChat(target)) return null
   try {
-    const qs = new URLSearchParams({ profile: target.profile, session_id: target.sessionId })
+    const qs = new URLSearchParams({ session_id: target.sessionId })
     const status = await ctx.rest(`/status?${qs.toString()}`)
     const mode = (status && status.session && status.session.effective_mode) || (status && status.config && status.config.mode) || 'dry_run'
     return setMode(ctx, target, mode === 'dry_run' ? 'active' : 'dry_run')
@@ -478,7 +478,7 @@ function SlidePane({ ctx }) {
 
   const refresh = useCallback(async () => {
     if (!sessionId) return
-    const qs = new URLSearchParams({ profile, session_id: sessionId })
+    const qs = new URLSearchParams({ session_id: sessionId })
     try {
       const [statusRes, framesRes] = await Promise.all([
         ctx.rest(`/status?${qs.toString()}`),
@@ -527,7 +527,7 @@ function SlidePane({ ctx }) {
     ])
   }
 
-  const target = { sessionId, profile }
+  const target = { sessionId }
   const run = async action => {
     if (busy) return
     setBusy(true)
@@ -556,7 +556,7 @@ function SlidePane({ ctx }) {
   const latestFrame = frames.find(item => item && item.event === 'frame')
 
   const context = sectionOf('context', [
-    sectionLabel(`This chat · ${profile}`, 'label'),
+    sectionLabel(`This chat · ${(statusData && statusData.profile) || profile}`, 'label'),
     jsxs('div', {
       className: 'flex items-baseline justify-between gap-2',
       children: [
@@ -660,7 +660,7 @@ function SlideMeter({ ctx, slideWindow }) {
       return undefined
     }
     let active = true
-    const qs = new URLSearchParams({ profile, session_id: sessionId })
+    const qs = new URLSearchParams({ session_id: sessionId })
     ctx
       .rest(`/status?${qs.toString()}`)
       .then(res => {

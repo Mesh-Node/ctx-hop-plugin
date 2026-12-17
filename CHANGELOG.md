@@ -2,6 +2,17 @@
 
 All notable changes to Local Attention Layer. Versions through 0.2.0 were named ctx-hop.
 
+## 0.4.1 — 2026-12-17
+
+### One profile per request
+
+- The dashboard routes (`status`, `frames`, `mode`, `slide`, `reset`) use only the profile Hermes bound to the request. A request that names another profile, in its query or its body, gets 403. Earlier versions opened any sibling profile named in the request, so a request bound to one profile could read another profile's frame log or change its state, even where the plugin was disabled.
+- `/slide` uses only the profile Hermes bound to the command. Earlier versions searched every profile for the session and wrote there.
+- `/slide status` no longer creates a row. For a chat this profile has not recorded, it says so.
+- Every `/slide` reply names the profile it acted in.
+- The Desktop half no longer names a profile in its requests: `ctx.rest` already reaches the backend of the profile the plugin is scoped to. The Slide Window labels the chat with the profile the backend reports.
+- Tests: a two-profile route test, a two-profile `/slide` test, and a Desktop check that no request names a profile.
+
 ## 0.4.0 — 2026-12-16
 
 ### The protocol is called slide

@@ -589,11 +589,68 @@ def test_home_resolution_follows_the_profile_hermes_has_bound(tmp_path, monkeypa
     assert resolve_hermes_home() == work.resolve()
     monkeypatch.setattr(hermes_constants, "get_hermes_home_override", lambda: None)
 
-    # A command that arrives with no profile bound still finds the session's own store.
+    # A command uses the profile Hermes bound for it, and no other. A session another profile recorded is
+    # reported as not recorded here; that profile's store is neither read for it nor written.
     SlideStateStore(work).get_or_create("sess-work", profile="work")
-    assert "switched to active" in handle_slide_command("active", session_id="sess-work")
+    status = handle_slide_command("status", session_id="sess-work")
+    assert "[default]" in status and "not recorded in this profile" in status
+    assert SlideStateStore(root).get("sess-work") is None, "status never creates a row"
+    handle_slide_command("active", session_id="sess-work")
+    assert SlideStateStore(work).get("sess-work").mode_override is None, "another profile's session is untouched"
+    assert SlideStateStore(root).get("sess-work").mode_override == "active", "the bound profile's own row"
+
+    # Bound to work, the same command reaches work's row.
+    monkeypatch.setattr(hermes_constants, "get_hermes_home_override", lambda: str(work))
+    assert "[work]" in handle_slide_command("active", session_id="sess-work")
     assert SlideStateStore(work).get("sess-work").mode_override == "active"
-    assert SlideStateStore(root).get("sess-work") is None, "the launch profile's store must not gain the session"
+
+
+def test_plugin_routes_serve_only_the_bound_profile(tmp_path, monkeypatch):
+    """Two profiles: a request Hermes bound to one can neither read nor change the other."""
+    from local_attention_layer.state import FrameLogger, SlideStateStore
+
+    root = tmp_path / "root"
+    a = root / "profiles" / "a"
+    b = root / "profiles" / "b"
+    a.mkdir(parents=True)
+    b.mkdir(parents=True)
+    SlideStateStore(b).get_or_create("s-b", profile="b")
+    FrameLogger(b).append({"event": "frame", "session_id": "s-b", "header_text": "b's request text"})
+    b_db = (b / "local-attention-layer" / "state.sqlite3").read_bytes()
+    monkeypatch.setenv("HERMES_HOME", str(a))  # the profile Hermes bound for every request below
+
+    spec = importlib.util.spec_from_file_location("local_attention_layer_api_bound", REPO_ROOT / "dashboard" / "plugin_api.py")
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    app = FastAPI()
+    app.include_router(mod.router, prefix="/api/plugins/local-attention-layer")
+    client = TestClient(app)
+    base = "/api/plugins/local-attention-layer"
+
+    # Naming the other profile is refused, in the query or in the body, for reads and writes.
+    for path in ("/status", "/frames"):
+        assert client.get(base + path, params={"profile": "b", "session_id": "s-b"}).status_code == 403
+    for path, body in (("/mode", {"session_id": "s-b", "mode": "active"}), ("/slide", {"session_id": "s-b"}),
+                       ("/reset", {"session_id": "s-b"})):
+        assert client.post(base + path, json={**body, "profile": "b"}).status_code == 403, path
+        assert client.post(base + path, params={"profile": "b"}, json=body).status_code == 403, path
+        assert client.post(base + path, params={"profile": "a"}, json={**body, "profile": "b"}).status_code == 403, path
+    assert (b / "local-attention-layer" / "state.sqlite3").read_bytes() == b_db, "b's store is unchanged"
+    assert SlideStateStore(b).get("s-b").mode_override is None
+
+    # The bound profile, named or not, is served; what it writes lands in its own home.
+    assert client.get(base + "/status", params={"profile": "a", "session_id": "s-a"}).json()["profile"] == "a"
+    assert client.get(base + "/status", params={"profile": "current"}).status_code == 200
+    assert client.post(base + "/mode", json={"session_id": "s-a", "mode": "active"}).status_code == 200
+    assert SlideStateStore(a).get("s-a").mode_override == "active"
+    frames = client.get(base + "/frames", params={"session_id": "s-b"}).json()["frames"]
+    assert frames == [], "a's frame log has no line of b's"
+
+    # The root home is the profile named default.
+    monkeypatch.setenv("HERMES_HOME", str(root))
+    assert client.get(base + "/status", params={"profile": "default"}).json()["profile"] == "default"
+    assert client.get(base + "/status", params={"profile": "a"}).status_code == 403
 
 
 def test_state_store_adds_new_columns_to_a_store_written_by_version_0_1(tmp_path):

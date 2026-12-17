@@ -53,20 +53,28 @@ router = APIRouter()
 _PROFILE_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
 
-def _resolve_profile_home(profile: Optional[str]) -> Path:
-    base_home = resolve_hermes_home()
-    if profile is None or profile.strip() == "" or profile.strip() == "default":
-        return base_home
-    cleaned = profile.strip()
-    if not _PROFILE_RE.match(cleaned) or cleaned in {".", ".."}:
-        raise HTTPException(status_code=400, detail="Invalid profile name")
-    # If base_home already points at .../profiles/<name>, step up to its root.
-    root = base_home.parent.parent if base_home.parent.name == "profiles" else base_home
-    target = (root / "profiles" / cleaned).resolve()
-    profiles_dir = (root / "profiles").resolve()
-    if target.parent != profiles_dir:
-        raise HTTPException(status_code=400, detail="Invalid profile path")
-    return target
+def _bound_home(*requested: Optional[str]) -> Path:
+    """The Hermes home this request is bound to. A profile the request names must be that one.
+
+    Hermes binds every ``/api/plugins/<name>/`` request to one profile (its ``?profile=``, or the profile
+    of a native ticket), checks that this plugin is enabled there, and serves it from that profile's
+    plugin host. These routes use that home and no other: a request naming a different profile is
+    refused, so it cannot read or change a profile Hermes did not bind, or one that disabled the plugin.
+    """
+    home = resolve_hermes_home()
+    bound = profile_name_from_home(home)
+    for name in requested:
+        cleaned = (name or "").strip()
+        if not cleaned or cleaned.lower() == "current":
+            continue
+        if not _PROFILE_RE.match(cleaned):
+            raise HTTPException(status_code=400, detail="Invalid profile name")
+        if cleaned != bound:
+            raise HTTPException(
+                status_code=403,
+                detail=f"This request is bound to profile '{bound}'; it cannot reach profile '{cleaned}'",
+            )
+    return home
 
 
 def _serialize_session(state: Any, cfg: Any) -> dict[str, Any]:
@@ -82,6 +90,7 @@ def _serialize_session(state: Any, cfg: Any) -> dict[str, Any]:
 
 
 class ModeBody(BaseModel):
+    # Optional; when given it must name the profile Hermes bound this request to (_bound_home).
     profile: Optional[str] = None
     session_id: str
     mode: str
@@ -99,7 +108,7 @@ async def get_status(
     profile: Optional[str] = Query(None),
     session_id: Optional[str] = Query(None),
 ) -> dict[str, Any]:
-    home = _resolve_profile_home(profile)
+    home = _bound_home(profile)
     cfg = load_slide_config(home)
     store = SlideStateStore(home)
     session_data = None
@@ -129,7 +138,7 @@ async def get_frames(
     session_id: Optional[str] = Query(None),
     limit: int = Query(50, ge=1, le=200),
 ) -> dict[str, Any]:
-    home = _resolve_profile_home(profile)
+    home = _bound_home(profile)
     cfg = load_slide_config(home)
     flog = FrameLogger(home, max_bytes=cfg.log_max_bytes)
     sid = session_id.strip() if session_id else None
@@ -140,14 +149,14 @@ async def get_frames(
 
 
 @router.post("/mode")
-async def set_mode(body: ModeBody) -> dict[str, Any]:
+async def set_mode(body: ModeBody, profile: Optional[str] = Query(None)) -> dict[str, Any]:
     sid = body.session_id.strip()
     if not sid:
         raise HTTPException(status_code=400, detail="session_id is required")
     raw_norm = body.mode.strip().lower().replace("-", "_")
     if raw_norm not in VALID_MODES:
         raise HTTPException(status_code=400, detail="mode must be 'dry_run' or 'active'")
-    home = _resolve_profile_home(body.profile)
+    home = _bound_home(profile, body.profile)
     cfg = load_slide_config(home)
     store = SlideStateStore(home)
     updated = store.set_mode_override(sid, normalize_mode(raw_norm))
@@ -155,14 +164,14 @@ async def set_mode(body: ModeBody) -> dict[str, Any]:
 
 
 @router.post("/slide")
-async def trigger_slide(body: SessionActionBody) -> dict[str, Any]:
+async def trigger_slide(body: SessionActionBody, profile: Optional[str] = Query(None)) -> dict[str, Any]:
     sid = body.session_id.strip()
     if not sid:
         raise HTTPException(status_code=400, detail="session_id is required")
     source = (body.source or "window").strip().lower()
     if source not in UI_SLIDE_SOURCES:
         raise HTTPException(status_code=400, detail="source must be 'window' or 'palette'")
-    home = _resolve_profile_home(body.profile)
+    home = _bound_home(profile, body.profile)
     cfg = load_slide_config(home)
     current = SlideStateStore(home).get_or_create(sid)
     mode = current.mode_override or cfg.mode
@@ -171,11 +180,11 @@ async def trigger_slide(body: SessionActionBody) -> dict[str, Any]:
 
 
 @router.post("/reset")
-async def reset_session(body: SessionActionBody) -> dict[str, Any]:
+async def reset_session(body: SessionActionBody, profile: Optional[str] = Query(None)) -> dict[str, Any]:
     sid = body.session_id.strip()
     if not sid:
         raise HTTPException(status_code=400, detail="session_id is required")
-    home = _resolve_profile_home(body.profile)
+    home = _bound_home(profile, body.profile)
     cfg = load_slide_config(home)
     store = SlideStateStore(home)
     updated = store.reset_session(sid)

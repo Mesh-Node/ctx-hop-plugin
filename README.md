@@ -115,12 +115,13 @@ The engine also watches for a provider that cuts a prompt without saying so: bil
 - It writes only two files, both in `<hermes_home>/local-attention-layer/`: `state.sqlite3` (each chat's cursor, mode and counters) and `frames.jsonl` (the log described below). `frames.jsonl` holds each frame's header text, which quotes the start of your request.
 - In active mode it changes which stored messages each outgoing request carries. It never rewrites the transcript.
 - It adds local routes to the Hermes dashboard API under `/api/plugins/local-attention-layer/`: `status` and `frames` to read; `mode`, `slide` (arm one slide) and `reset` to write. The Desktop half uses them.
+- It stays in one profile. Each route and each `/slide` command uses the profile Hermes bound to it, and only that profile's two files. A request that names another profile is refused, and `/slide` never looks in another profile for a chat.
 - The Desktop half keeps its two preferences in the app's per-plugin storage.
 - No network calls, shell commands, child processes, credentials, telemetry or self-update.
 
 ## Compatibility
 
-- Hermes 1.0.0 or later; tested on 1.0.5. The window size comes from Hermes, and the trigger reads the prompt tokens the provider bills.
+- Hermes 1.0.0 or later; tested on 1.0.5 and 1.0.6. The window size comes from Hermes, and the trigger reads the prompt tokens the provider bills.
 - The agent half is plain Python with no dependencies of its own.
 - The Slide Window opens with `host.openWorkspace`. On a Desktop build without it, the meter and the commands still work, and opening the window shows a notice to update Hermes Desktop.
 - Set `compression.enabled` to `false`: the frame is the only shrink, and nothing is summarized.
@@ -128,6 +129,7 @@ The engine also watches for a provider that cuts a prompt without saying so: bil
 ## Troubleshooting
 
 - **No meter under the composer, or the Slide Window says "Not framed yet".** The engine records a chat on its first request, so send one. If it stays empty, check that this agent's `context.engine` is `local-attention-layer` (`hermes config get context.engine`) and that the gateway was restarted after you set it. The meter can be switched off in Settings → Plugins → Local Attention Layer.
+- **`/slide status` says the chat is not recorded in this profile.** The command runs in the profile Hermes bound to it, and that profile has no frame for the chat yet. It records one on the chat's first request in that profile.
 - **`/slide` is not recognized.** The plugin must be enabled as well as set as the engine: `hermes plugins enable local-attention-layer`, then restart the gateway.
 - **A new version does not show in the app.** Use Rescan on the Plugins page, or restart the app, so the app copies the new `desktop/` half.
 - **The model never calls `slide_fetch`.** It is offered only on platforms whose toolset list includes `context_engine` (`platform_toolsets` in `config.yaml`).
