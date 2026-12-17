@@ -35,10 +35,13 @@ def register(ctx: Any) -> SlideEngine:
     engine = SlideEngine()
     _REGISTERED_ENGINE = engine
 
-    # Both _EngineCollector (context.engine) and PluginContext (plugins.enabled) expose these two.
+    # Hermes calls register() once for plugins.enabled (a PluginContext) and again for context.engine (the
+    # engine loader's collector). /slide comes from the plugin context only: the collector would register
+    # it a second time, and Hermes logs that as a conflict on every agent build. ``plugin_id`` is the
+    # documented PluginContext property the collector does not have.
     if hasattr(ctx, "register_context_engine"):
         ctx.register_context_engine(engine)
-    if hasattr(ctx, "register_command"):
+    if hasattr(ctx, "register_command") and hasattr(ctx, "plugin_id"):
         ctx.register_command(
             COMMAND,
             handle_slide_command,

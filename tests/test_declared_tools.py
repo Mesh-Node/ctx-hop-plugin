@@ -20,6 +20,10 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
 class _RecordingContext:
+    """Stands in for Hermes's PluginContext (plugins.enabled), which carries ``plugin_id``."""
+
+    plugin_id = "local-attention-layer"
+
     def __init__(self):
         self.tools: dict[str, dict] = {}
         self.engines: list = []
@@ -71,3 +75,26 @@ def test_a_context_without_register_tool_still_gets_the_engine():
 
     ctx = _EngineOnly()
     assert local_attention_layer.register(ctx) is ctx.engine
+
+
+def test_the_engine_loaders_context_gets_the_engine_and_no_command():
+    """The context.engine collector has register_command but no plugin_id: /slide is left to the plugin context."""
+
+    class _EngineCollector:
+        engine = None
+
+        def __init__(self):
+            self.commands: list[str] = []
+
+        def register_context_engine(self, engine):
+            self.engine = engine
+
+        def register_command(self, name, handler, **kwargs):
+            self.commands.append(name)
+
+        def register_tool(self, *args, **kwargs):
+            pass
+
+    ctx = _EngineCollector()
+    assert local_attention_layer.register(ctx) is ctx.engine
+    assert ctx.commands == []

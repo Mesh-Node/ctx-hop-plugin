@@ -571,6 +571,25 @@ def test_slide_command_is_registered_by_hermes_once_the_plugin_is_enabled(kit):
     assert hermes_plugins.get_plugin_context_engine().name == "local-attention-layer"
 
 
+def test_slide_is_registered_once_when_the_engine_loads_too(kit, caplog):
+    """Hermes runs register() for plugins.enabled and again for context.engine. /slide comes from the first."""
+    import logging
+
+    from hermes_cli import plugins as hermes_plugins
+    from plugins.context_engine import load_context_engine
+
+    kit.write_config("dry_run")
+    with (kit.home / "config.yaml").open("a", encoding="utf-8") as fh:
+        fh.write("plugins:\n  enabled:\n    - local-attention-layer\n")
+    hermes_plugins.discover_plugins(force=True)
+    with caplog.at_level(logging.WARNING):
+        engine = load_context_engine("local-attention-layer")
+    assert engine is not None and engine.name == "local-attention-layer"
+    assert not [r for r in caplog.records if "tried to register command" in r.getMessage()], caplog.text
+    entry = hermes_plugins.get_plugin_commands()["slide"]
+    assert entry.get("plugin") == "local-attention-layer", entry
+
+
 def test_home_resolution_follows_the_profile_hermes_has_bound(tmp_path, monkeypatch):
     import hermes_constants
 
