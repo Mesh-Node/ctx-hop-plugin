@@ -2,6 +2,39 @@
 
 Release notes for Local Attention Layer, newest first, in the shape Hermes Agent uses for its release notes. Each version is a tag in this repository and a GitHub release. Versions through 0.2.0 were named ctx-hop.
 
+## Local Attention Layer 0.4.3
+
+**Release Date:** December 21, 2026
+
+### Turned on means on
+
+Through 0.4.2 a profile with no saved `mode` ran in dry run, so turning the plugin on and selecting it as the context engine still changed nothing until a third setting was written. A profile with no saved `mode` now runs **active**. The Desktop app also opens the Slide Window in the side panel the first time it loads the plugin, once, so the switch shows where the engine lives.
+
+Only two defaults moved. The plugin writes nothing to `config.yaml`, and Hermes is unchanged.
+
+**This changes a profile that relied on the old default.** If this plugin is your context engine and you never saved a `mode`, updating takes that profile from dry run to active: chats past the slide line start receiving the frame. The transcript on disk stays verbatim either way. To stay in dry run, save it before you update:
+
+```bash
+hermes config set plugins.entries.local-attention-layer.settings.mode dry_run
+```
+
+**Still a separate step:** choosing the engine. Enabling the plugin does not select it. Set `context.engine: local-attention-layer` and `compression.enabled: false`, as before.
+
+### Also in this patch
+
+- **A saved mode is always kept.** `dry_run` and `active` read as they did. A saved value that is neither (`off`, a typo) reads as dry run, the mode that leaves requests alone.
+- **One default everywhere.** The engine, the manifest, `install.sh --status` and the Desktop half's fallbacks name the same default. `install.sh --apply-config` still writes `dry_run` unless you pass `--mode active`.
+- **The first-load open is remembered** in the app's per-plugin storage and is separate from "Open the Slide Window when Hermes starts". A Desktop with no plugin storage, or one that cannot open the window, is left alone.
+- **Tests:** five new ones cover the unset, saved and unreadable cases, the manifest and `install.sh --status`; the Desktop harness covers the first load, the next launch, and the two Desktops it skips. The unset, manifest, status and first-load checks fail on 0.4.2.
+
+### Updating
+
+- From GitHub: `hermes plugins install https://github.com/Mesh-Node/ctx-hop-plugin --ref <commit of v0.4.3> --force`, once per profile (`HERMES_HOME` set to that profile's folder). The GitHub release names the full commit.
+- Restart the gateway, then use **Rescan** on the Desktop Plugins page so the app copies the new Desktop half. The Slide Window opens once after this update too.
+- Settings and each chat's cursor carry over.
+
+**Full Changelog**: [v0.4.2...v0.4.3](https://github.com/Mesh-Node/ctx-hop-plugin/compare/v0.4.2...v0.4.3)
+
 ## Local Attention Layer 0.4.2
 
 **Release Date:** December 17, 2026

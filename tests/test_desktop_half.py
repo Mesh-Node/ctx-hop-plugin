@@ -108,12 +108,14 @@ import { Badge, PanelEmpty, SegmentedControl, calls, host, visibility } from '@h
 const plugin = (await import('./plugin.js')).default
 const PANE = 'plugin-workspace:local-attention-layer'
 
-function makeCtx(stored = {}) {
+// A profile that has already had its first load, unless the test says otherwise: `firstLoad: true`
+// leaves the storage as a fresh install has it, with nothing saved.
+function makeCtx(stored = {}, { firstLoad = false } = {}) {
   const ctx = {
     registered: [],
     settingsPages: [],
     disposers: [],
-    store: new Map(Object.entries(stored)),
+    store: new Map(Object.entries(firstLoad ? stored : { openedOnce: true, ...stored })),
     storage: {
       get: (key, fallback) => (ctx.store.has(key) ? ctx.store.get(key) : fallback),
       set: (key, value) => ctx.store.set(key, value),
@@ -350,6 +352,40 @@ plugin.register(eager)
 await tick()
 assert.equal(calls.opened.length, opensBefore + 1, 'open at startup opens the window once')
 
+// ---- the first load after the plugin is turned on ---------------------------------------------
+const settled = makeCtx()
+const beforeSettled = calls.opened.length
+plugin.register(settled)
+await tick()
+assert.equal(calls.opened.length, beforeSettled, 'a later launch leaves the side panel alone')
+settled.disposers.forEach(fn => fn())
+
+const fresh = makeCtx({}, { firstLoad: true })
+const beforeFresh = calls.opened.length
+plugin.register(fresh)
+await tick()
+assert.equal(calls.opened.length, beforeFresh + 1, 'the first load opens the Slide Window')
+assert.equal(calls.opened.at(-1).options.surface, 'tool-panel', 'in the side panel')
+assert.equal(fresh.store.get('openedOnce'), true, 'and remembers that it did')
+assert.equal(fresh.store.has('openAtStart'), false, 'without switching on "open when Hermes starts"')
+fresh.disposers.forEach(fn => fn())
+
+const again = makeCtx(Object.fromEntries(fresh.store), { firstLoad: true })
+const beforeAgain = calls.opened.length
+plugin.register(again)
+await tick()
+assert.equal(calls.opened.length, beforeAgain, 'the next launch does not open it again')
+again.disposers.forEach(fn => fn())
+
+// Nowhere to remember the first load: opening it on every launch would be worse than never.
+const forgetful = makeCtx({}, { firstLoad: true })
+delete forgetful.storage
+const beforeForgetful = calls.opened.length
+plugin.register(forgetful)
+await tick()
+assert.equal(calls.opened.length, beforeForgetful, 'a Desktop without plugin storage never opens it unasked')
+forgetful.disposers.forEach(fn => fn())
+
 // ---- unload ----------------------------------------------------------------------------------
 const closedBefore = calls.closed
 ctx.disposers.forEach(fn => fn())
@@ -364,6 +400,12 @@ plugin.register(old)
 assert.equal(inArea(old, 'panes').length, 0, 'never a docked pane')
 inArea(old, 'palette').find(c => c.data.id.endsWith('.toggle-window')).data.run()
 assert.ok(calls.notices.some(n => n.kind === 'warning'), 'it asks for a newer Desktop instead')
+const noticesBefore = calls.notices.length
+const oldAndNew = makeCtx({}, { firstLoad: true })
+plugin.register(oldAndNew)
+await tick()
+assert.equal(calls.notices.length, noticesBefore, 'a first load there shows no unasked warning')
+assert.equal(oldAndNew.store.has('openedOnce'), false, 'and still counts as the first once the Desktop is updated')
 host.openWorkspace = openWorkspace
 
 console.log('OK')

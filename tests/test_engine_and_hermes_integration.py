@@ -522,7 +522,10 @@ def test_slide_fetch_tool_and_slash_commands(tmp_path):
     ok_offsets = sorted(e["offset"] for e in fetch_logs if e.get("success"))
     assert ok_offsets == [0, 12_000, 24_000, len(big_content)]
 
-    # /slide now + status + reset
+    # /slide now + status + reset. This home saved no mode, so the session starts active.
+    assert "armed one slide" in handle_slide_command("now", session_id="sess-fetch", hermes_home=tmp_path)
+    assert "mode=active" in handle_slide_command("status", session_id="sess-fetch", hermes_home=tmp_path)
+    assert "switched to dry_run" in handle_slide_command("dry-run", session_id="sess-fetch", hermes_home=tmp_path)
     assert "armed one dry-run slide" in handle_slide_command("now", session_id="sess-fetch", hermes_home=tmp_path)
     assert "mode=dry_run" in handle_slide_command("status", session_id="sess-fetch", hermes_home=tmp_path)
     assert "cleared cursor" in handle_slide_command("reset", session_id="sess-fetch", hermes_home=tmp_path)
@@ -724,7 +727,7 @@ def test_desktop_reconcile_and_dashboard_plugin_api(tmp_path, monkeypatch):
 
     r_status = client.get("/api/plugins/local-attention-layer/status", params={"session_id": "s1"})
     assert r_status.status_code == 200
-    assert r_status.json()["config"]["mode"] == "dry_run"
+    assert r_status.json()["config"]["mode"] == "active", "no mode saved in this home: the default"
 
     r_mode = client.post("/api/plugins/local-attention-layer/mode", json={"session_id": "s1", "mode": "active"})
     assert r_mode.status_code == 200

@@ -187,7 +187,7 @@ if [[ "$SHOW_STATUS" -eq 1 ]]; then
     comp_en="$(config_get compression.enabled || echo unset)"
     # Same order as settings_sources() in config.py: the first place that sets mode supplies it.
     where="default"
-    slide_mode="dry_run"
+    slide_mode="active"
     for source in "plugins.entries.${PLUGIN_NAME}.settings" "local_attention_layer" "ctx_hop"; do
       if value="$(config_get "${source}.mode")" && [[ -n "$value" ]]; then
         where="$source"

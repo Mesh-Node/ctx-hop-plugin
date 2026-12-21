@@ -20,7 +20,7 @@ The decision and the cut both run on your machine. No model is asked, and no net
 - **Nothing lost.** Every message stays verbatim on disk. `slide_fetch` reads any of them back, page by page.
 - **A cache that holds.** Between two slides a request only grows at its end, so the provider's prompt cache keeps its prefix.
 - **A view of it in the Desktop app.** A slide meter under the composer, and a Slide Window in the side panel with the chat's fill, its slides and recent activity.
-- **Dry run first.** Watch the slides it would take, with every request left as it is, before you turn it on.
+- **Dry run when you want it.** Set `mode` to `dry_run` to watch the slides it would take, with every request left as it is.
 
 ## Install
 
@@ -30,15 +30,22 @@ Install it from the Hermes Marketplace (search for **Local Attention Layer**), o
 hermes plugins install local-attention-layer --enable
 ```
 
-Then make it the context engine, turn compression off (the frame is the only shrink), and start in dry run:
+Then make it the context engine and turn compression off (the frame is the only shrink):
 
 ```bash
 hermes config set context.engine local-attention-layer
 hermes config set compression.enabled false
+```
+
+Restart the gateway so it loads the plugin, and in the Desktop app use **Rescan** on the Plugins page (or restart the app). The first time the Desktop app loads the plugin it opens the Slide Window in the side panel, once.
+
+From 0.4.3 a profile with no saved `mode` runs active: once it is the context engine, a chat that passes the slide line gets the frame. To watch first, save dry run before you select the engine, and read the slides it would take in `local-attention-layer/frames.jsonl`:
+
+```bash
 hermes config set plugins.entries.local-attention-layer.settings.mode dry_run
 ```
 
-Restart the gateway so it loads the plugin, and in the Desktop app use **Rescan** on the Plugins page (or restart the app). Leave `mode` at `dry_run` until the slides logged in `local-attention-layer/frames.jsonl` look right. Then switch a chat to active from the Slide Window or with `/slide active`, or set `mode` to `active` in its settings.
+One chat switches either way from the Slide Window or with `/slide active` and `/slide dry-run`.
 
 To install one exact commit from GitHub instead, pass its full 40-character SHA (a branch, tag or short SHA is refused):
 
@@ -57,7 +64,7 @@ The engine runs in the gateway; the Desktop app shows it and steers it.
 - **Slide meter.** Under the composer, a small meter reads the focused chat's fill, for example `39% · 2 slides`, with `dry run` added while the chat is in dry run. It appears once the engine has seen the chat. Click it to show or hide the Slide Window.
 - **Slide Window.** A tab in the side panel, beside Overview, Files and Terminal; in the classic layout, a tab in the main workspace. It shows the chat's fill against the slide line, a switch between active and dry run, a button that arms one slide for the next call, the frame's numbers (messages sent, messages left on disk, stubbed tool results) and recent activity, in the app's own components and theme colours. It hides when the side panel collapses, and it polls only while it is on screen. Closing its tab closes only the tab: the meter, the commands and the engine stay.
 - **Commands.** The command palette has *Toggle Slide Window*, *Slide this chat on its next call* and *Switch this chat between active and dry run*. ⌘⌥L (Ctrl+Alt+L) toggles the Slide Window; change it under Keybinds.
-- **Settings.** Settings → Plugins → Local Attention Layer turns the meter off or on and can open the Slide Window when Hermes starts. These two preferences are kept in the app's per-plugin storage. Its Agent settings page holds the engine's settings (mode, slide line, overlap budget).
+- **Settings.** Settings → Plugins → Local Attention Layer turns the meter off or on and can open the Slide Window when Hermes starts. These two preferences are kept in the app's per-plugin storage, with a note that the first load already opened the window. Its Agent settings page holds the engine's settings (mode, slide line, overlap budget).
 
 ### In any chat
 
@@ -72,7 +79,7 @@ A manual `/compress` (and the Desktop's `/new` inside a Bot Chat, which Hermes t
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `mode` | `dry_run` | `dry_run` logs the frame it would cut and sends every request unchanged. `active` sends the frame. |
+| `mode` | `active` | `active` sends the frame. `dry_run` logs the frame it would cut and sends every request unchanged. A saved value that is neither is read as `dry_run`. |
 | `ratio_num`, `ratio_den` | `4`, `5` | The slide line as a fraction of the window: 4/5 is 80%. |
 | `overlap_max_tokens` | `20000` | Token ceiling for the messages carried across a slide. |
 | `overlap_max_fraction` | `0.25` | The same ceiling as a fraction of the window. The smaller of the two applies. |

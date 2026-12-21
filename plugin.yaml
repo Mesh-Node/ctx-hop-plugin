@@ -1,7 +1,7 @@
 manifest_version: 2
 name: local-attention-layer
-version: 0.4.2
-description: "Unbounded context, through a local attention layer. The transcript on disk has no length limit and stays verbatim. Each request the model receives is a local attention window: once a chat passes a line you set (80% of the model's window by default), that request carries the newest messages and a short header that points to the rest. Nothing is summarized and nothing is deleted, and slide_fetch reads any earlier message back. In the Desktop app: a slide meter under the composer and a Slide Window in the side panel. It starts in dry run. Select it with context.engine: local-attention-layer and set compression.enabled to false. Disclosure — the decision and the cut run on your machine: no network calls, no model calls, and no shell commands. It writes a state file and a frame log under the Hermes home; the log quotes the start of each frame's request. In active mode it changes which stored messages each request carries, and it never rewrites the transcript."
+version: 0.4.3
+description: "Unbounded context, through a local attention layer. The transcript on disk has no length limit and stays verbatim. Each request the model receives is a local attention window: once a chat passes a line you set (80% of the model's window by default), that request carries the newest messages and a short header that points to the rest. Nothing is summarized and nothing is deleted, and slide_fetch reads any earlier message back. In the Desktop app: a slide meter under the composer and a Slide Window in the side panel. Select it with context.engine: local-attention-layer and set compression.enabled to false. It runs active unless you save mode: dry_run, which logs each slide and sends every request unchanged. Disclosure — the decision and the cut run on your machine: no network calls, no model calls, and no shell commands. It writes a state file and a frame log under the Hermes home; the log quotes the start of each frame's request. In active mode it changes which stored messages each request carries, and it never rewrites the transcript."
 author: Mark Snow Jr (GarageAGI)
 license: MIT
 homepage: https://github.com/Mesh-Node/ctx-hop-plugin
@@ -28,8 +28,8 @@ config_keys:
 config_schema:
   mode:
     type: string
-    default: dry_run
-    description: "Attention-slide mode: 'dry_run' (log shadow frames only) or 'active' (rewrite requests past 80%)."
+    default: active
+    description: "Attention-slide mode: 'active' (send the frame once a chat passes the slide line; the default) or 'dry_run' (log the frame it would send and leave every request unchanged)."
   ratio_num:
     type: integer
     default: 4

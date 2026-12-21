@@ -43,7 +43,9 @@ const MAX_ACTIVITY = 8
 const UNDERSIDE_AREA = (sdk.COMPOSER_AREAS && sdk.COMPOSER_AREAS.underside) || 'composer.underside'
 const KEYBINDS_AREA = sdk.KEYBINDS_AREA || 'keybinds'
 const SETTINGS_AREA = 'settings.plugins'
-const SETTINGS_DEFAULTS = { meter: true, openAtStart: false }
+const SETTINGS_DEFAULTS = { meter: true, openAtStart: false, openedOnce: false }
+// The mode a chat runs when none is saved: the engine's own default (DEFAULT_MODE in config.py).
+const DEFAULT_MODE = 'active'
 // Fixed for the life of the app, so the hooks that read it are called on every render or on none.
 const CAN_WATCH_WINDOW = typeof host.paneVisibility === 'function'
 
@@ -201,7 +203,7 @@ async function switchMode(ctx, target) {
   try {
     const qs = new URLSearchParams({ session_id: target.sessionId })
     const status = await ctx.rest(`/status?${qs.toString()}`)
-    const mode = (status && status.session && status.session.effective_mode) || (status && status.config && status.config.mode) || 'dry_run'
+    const mode = (status && status.session && status.session.effective_mode) || (status && status.config && status.config.mode) || DEFAULT_MODE
     return setMode(ctx, target, mode === 'dry_run' ? 'active' : 'dry_run')
   } catch (err) {
     host.notifyError(err, `${PLUGIN_NAME}: could not read this chat's mode`)
@@ -230,7 +232,7 @@ function createSettings(ctx) {
     listeners.add(fn)
     return () => listeners.delete(fn)
   }
-  return { get, set, subscribe }
+  return { get, set, subscribe, persistent: Boolean(storage) }
 }
 
 // One Slide Window per plugin load: closed -> open, open but hidden -> fronted, on screen -> closed.
@@ -540,7 +542,7 @@ function SlidePane({ ctx }) {
   }
 
   const config = (statusData && statusData.config) || {}
-  const mode = row.effective_mode || config.mode || 'dry_run'
+  const mode = row.effective_mode || config.mode || DEFAULT_MODE
   const dry = mode === 'dry_run'
   const live = readUsageNumbers(usage)
   const windowSize = row.context_length || live.contextLength || 0
@@ -677,7 +679,7 @@ function SlideMeter({ ctx, slideWindow }) {
   const row = status && status.session
   if (!row || !(row.context_length > 0)) return null
 
-  const mode = row.effective_mode || (status.config && status.config.mode) || 'dry_run'
+  const mode = row.effective_mode || (status.config && status.config.mode) || DEFAULT_MODE
   const tokens = row.last_prompt_tokens || readUsageNumbers(usage).prompt || 0
   const pct = percent(tokens, row.context_length)
   const slides = (mode === 'dry_run' ? row.shadow_slide_count : row.slide_count) || 0
@@ -826,7 +828,13 @@ export default {
       ctx.register({ id: page.id, area: SETTINGS_AREA, title: page.title, render: page.render, data: { icon: page.icon } })
     }
 
-    if (settings.get('openAtStart')) {
+    // The first load after the plugin is turned on shows the Slide Window once. It needs storage to
+    // remember that it did: without it, every launch would look like the first. A Desktop that cannot
+    // open the window is left alone, so the first load still counts once it can.
+    const firstLoad = settings.persistent && typeof host.openWorkspace === 'function' && !settings.get('openedOnce')
+    if (firstLoad) settings.set('openedOnce', true)
+
+    if (firstLoad || settings.get('openAtStart')) {
       later(ctx, () => {
         if (!disposed) slideWindow.open()
       }, 0)

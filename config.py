@@ -11,6 +11,8 @@ from typing import Any, Mapping, Optional
 from .legacy import LEGACY_CONFIG_SECTION, LEGACY_DATA_DIR_NAME
 
 VALID_MODES = frozenset({"dry_run", "active"})
+# What a profile runs when nobody saved a mode. Through 0.4.2 this was dry_run.
+DEFAULT_MODE = "active"
 DEFAULT_LOG_MAX_BYTES = 20 * 1024 * 1024
 
 # The plugin's own name: its manifest name, its folder under plugins/, and the context.engine value.
@@ -39,7 +41,7 @@ PLUGIN_VERSION = _read_plugin_version()
 class SlideConfig:
     """Immutable runtime configuration."""
 
-    mode: str = "dry_run"
+    mode: str = DEFAULT_MODE
     ratio_num: int = 4
     ratio_den: int = 5
     overlap_max_tokens: int = 20_000
@@ -110,7 +112,7 @@ def _load_yaml_dict(path: Path) -> dict[str, Any]:
     except Exception:
         pass
     # PyYAML is not a declared Hermes dependency; ruamel.yaml is. Without this second reader, a Hermes
-    # runtime that lacks PyYAML would read no settings and every profile would fall back to dry_run.
+    # runtime that lacks PyYAML would read no settings and every profile would fall back to the defaults.
     try:
         from ruamel.yaml import YAML  # type: ignore[import-not-found]
 
@@ -187,7 +189,10 @@ def effective_settings(raw_config: Optional[Mapping[str, Any]]) -> dict[str, Any
 def parse_slide_config(raw_config: Optional[Mapping[str, Any]]) -> SlideConfig:
     """Build a SlideConfig from an already-loaded config mapping."""
     section = effective_settings(raw_config)
-    mode = normalize_mode(section.get("mode"), default="dry_run")
+    saved_mode = section.get("mode")
+    unset = saved_mode is None or (isinstance(saved_mode, str) and not saved_mode.strip())
+    # Nothing saved: the default. Something saved that is not a mode: dry run, which leaves requests alone.
+    mode = DEFAULT_MODE if unset else normalize_mode(saved_mode)
     ratio_num = _as_positive_int(section.get("ratio_num"), 4, minimum=1)
     ratio_den = _as_positive_int(section.get("ratio_den"), 5, minimum=1)
     if ratio_num >= ratio_den:
