@@ -47,6 +47,10 @@ hermes config set plugins.entries.local-attention-layer.settings.mode dry_run
 
 One chat switches either way from the Slide Window or with `/slide active` and `/slide dry-run`.
 
+### Asking an agent to do it
+
+Once the plugin is enabled, tell your agent: *Set up Local Attention Layer*. It has a bundled skill for this, `local-attention-layer:setup`: it reads the current settings, asks before it changes them unless you already told it to, selects the engine, and tells you what to check in a new chat. It also has the steps to undo it. `after-install.md` gives the short version to an agent that has only installed the plugin.
+
 To install one exact commit from GitHub instead, pass its full 40-character SHA (a branch, tag or short SHA is refused):
 
 ```bash

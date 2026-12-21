@@ -20,6 +20,10 @@ hermes config set plugins.entries.local-attention-layer.settings.mode dry_run
 
 **Still a separate step:** choosing the engine. Enabling the plugin does not select it. Set `context.engine: local-attention-layer` and `compression.enabled: false`, as before.
 
+### Directions for agents
+
+An agent that installed the plugin had nothing telling it that one more step was needed. The plugin now ships a `local-attention-layer:setup` skill and an `after-install.md`. Both tell the agent to ask before it selects the engine, unless the user already asked for that, and give the commands, the checks and the undo. They are instructions to the agent, not a lock: Hermes's own approvals still decide what it may run.
+
 ### Also in this patch
 
 - **A saved mode is always kept.** `dry_run` and `active` read as they did. A saved value that is neither (`off`, a typo) reads as dry run, the mode that leaves requests alone.
